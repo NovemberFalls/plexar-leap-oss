@@ -125,6 +125,20 @@ def close_office(app, path):
     time.sleep(2)
 
 
+def say_yes(leap):
+    """The app does not ask before keys that can send or change something; the terminal does, and drops early answers."""
+    end = time.time() + 300
+    try:
+        while leap.poll() is None:
+            if time.time() > end:
+                leap.kill()
+            leap.stdin.write("a\n")
+            leap.stdin.flush()
+            time.sleep(0.1)
+    except OSError:
+        pass
+
+
 def once(name, task, planner, n, port):
     SENT.clear()
     path = WORK / f"{name}-{n}-{int(time.time())}.{task.get('ext', 'txt')}"
@@ -145,9 +159,11 @@ def once(name, task, planner, n, port):
         took = time.time() - began
     else:
         began = time.time()
-        r = subprocess.run([LEAP, "--yes", "--app", task["app"], "--planner", planner, "--task", task["say"]],
-                           input="a\n" * 200, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        took, out, code = time.time() - began, r.stdout + r.stderr, r.returncode
+        leap = subprocess.Popen([LEAP, "--yes", "--app", task["app"], "--planner", planner, "--task", task["say"]], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        threading.Thread(target=say_yes, args=(leap,), daemon=True).start()
+        out = leap.stdout.read()
+        code, took = leap.wait(), time.time() - began
     try:
         ok = bool(task["check"](path))
     except Exception as e:  # not saved, or still open
@@ -172,6 +188,7 @@ def main():
     planner = None if a.human else a.planner
     WORK.mkdir(exist_ok=True)
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    site.handle_error = lambda *_: None  # Edge was closed
     threading.Thread(target=site.serve_forever, daemon=True).start()
     rows = []
     for name in a.only.split(","):
