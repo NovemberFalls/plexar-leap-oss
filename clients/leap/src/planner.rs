@@ -51,6 +51,8 @@ type #N "text"            add text to field N from the list (best for text)
 click X Y [left|right]    double X Y    move X Y
 drag X1 Y1 X2 Y2          scroll X Y DX DY      (DY > 0 scrolls down)
 stroke X1 Y1 X2 Y2 ...    draw with the mouse held through 2-48 points; repeat the first point to close a shape
+grid X1 Y1 X2 Y2 X3 Y3 X4 Y4 COLUMNS ROWS      draw a four-sided board with all its lines; corners in order: far left, far right, near right, near left
+checks X1 Y1 X2 Y2 X3 Y3 X4 Y4 COLUMNS ROWS    click in every second field of that same grid, to fill them
 type "text"               type into the focused field
 press KEY[+KEY]           e.g. press return, press ctrl+l
 wait MS
@@ -76,7 +78,9 @@ Drawing (Paint and the like):
 - Work out the whole picture first: its corners, inside the white canvas, large and centered. Then write ALL its stroke lines in one reply, up to 40: here the limit of 6 does not hold.
 - Straight edges: only the corner points. Curves: many points. 3D: draw it in perspective, a far edge shorter than the near one, and give it a visible thickness.
 - Fill an area with the fill tool and a click inside its closed outline: choose the tool and the color once, then write the clicks for ALL areas in one reply, up to 40. Do not change tools in between. If a fill spills over the picture, press ctrl+z at once and close the gap in the outline.
-- Use the real numbers: a chessboard has 8 by 8 squares, 32 of them dark. Say in done only what you see.
+- Boards, tables and tiles: never work out their lines or fields yourself, use grid and checks. A chessboard in 3D: choose the pencil, grid with 8 8 and a far edge about 60% as long as the near one, one stroke for a strip under the near edge, choose the fill tool, then checks with the same ten numbers. All in one reply.
+- To start a drawing over: press ctrl+a, press delete, choose the pencil again. ctrl+z takes back only one stroke. Never draw over the rest of an earlier try.
+- Say in done only what you see. A chessboard without dark squares is not finished.
 - A few flaws are fine. When the picture can be recognized, write done. Never draw the same thing again over it.
 
 Writing text:

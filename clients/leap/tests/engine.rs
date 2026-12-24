@@ -394,3 +394,49 @@ fn the_planner_reads_the_state_of_a_control() {
     let r = run_with(Mode::Drive, &["done \"seen\"\n"], Answer::Yes, None, vec![bold]);
     assert!(r.prompts[0].contains("\"Bold\" on at"), "{}", r.prompts[0]);
 }
+
+/// `LEAP_ASK=DIR` with a.jpg and a.txt: what `LEAP_ASK_PLANNER` answers, without a desktop.
+#[test]
+#[ignore = "asks a real model"]
+fn ask_a_planner() {
+    let Ok(dir) = std::env::var("LEAP_ASK").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let mut p = plexar_leap::planner::make(&std::env::var("LEAP_ASK_PLANNER").unwrap()).unwrap();
+    let (jpeg, text) = (
+        std::fs::read(dir.join("a.jpg")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+    );
+    let mut said = String::new();
+    p.plan(&jpeg, &text, &mut |t| {
+        said.push_str(t);
+        true
+    })
+    .unwrap();
+    let run: Vec<String> = said
+        .lines()
+        .flat_map(|l| match plexar_leap::board::expand(l.trim()) {
+            Some(Ok(lines)) => lines,
+            _ => vec![l.into()],
+        })
+        .collect();
+    std::fs::write(dir.join("said.txt"), said).unwrap();
+    std::fs::write(dir.join("reply.txt"), run.join("\n")).unwrap();
+}
+
+#[test]
+fn a_board_becomes_its_lines_and_squares() {
+    let reply = "grid 300 200 500 200 600 400 200 400 8 8\nchecks 300 200 500 200 600 400 200 400 8 8\n";
+    let r = run_with(Mode::Drive, &[reply, "done \"ok\"\n"], Answer::Yes, None, vec![]);
+    let after = &r.prompts[1];
+    assert_eq!(after.matches("Ran: stroke").count(), 16, "{after}");
+    assert_eq!(after.matches("Ran: click").count(), 33, "{after}");
+    let r = run_with(
+        Mode::Drive,
+        &["grid 1 2 3\n", "done \"ok\"\n"],
+        Answer::Yes,
+        None,
+        vec![],
+    );
+    assert!(r.prompts[1].contains("Not run: grid 1 2 3"), "{}", r.prompts[1]);
+}

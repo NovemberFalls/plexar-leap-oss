@@ -2,6 +2,7 @@
 //! capture, read and act; this crate plans and decides what needs the user's yes. They talk over an in-memory transport.
 
 pub mod api;
+pub mod board;
 pub mod claude;
 pub mod codex;
 pub mod desktop;

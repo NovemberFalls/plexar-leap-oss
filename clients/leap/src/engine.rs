@@ -16,6 +16,7 @@ use leap_protocol::brain::{AxElement, ClientEvent, Incoming as FromClient};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::board;
 use crate::desktop::{self, Desktop, Do, View};
 use crate::floor::{Floor, Verdict};
 use crate::notes;
@@ -23,7 +24,7 @@ use crate::planner::Planner;
 
 const MAX_TURNS: u32 = 25;
 /// Enough for a drawing; the planner is told to write few lines otherwise.
-const MAX_LINES: usize = 40;
+const MAX_LINES: usize = 60;
 /// The same click this often in one task: tell the planner, then give up.
 const SAME: [u32; 2] = [4, 15];
 /// Give up after this many turns that changed nothing on screen.
@@ -464,8 +465,24 @@ impl<U: Ui> Engine<U> {
         if self.desktop.is_some() && (t.starts_with("open ") || t.starts_with("window ")) {
             return self.desktop_line(t, size, log);
         }
-        for p in parser.feed(line) {
-            self.parsed(p, log)?;
+        match board::expand(t) {
+            Some(Ok(lines)) => {
+                for l in lines {
+                    for p in parser.feed(&format!("{l}\n")) {
+                        self.parsed(p, log)?;
+                    }
+                }
+            }
+            Some(Err(e)) if !self.over(log) => {
+                log.notes.push(format!("Not run: {t} ({e})"));
+                log.skip = true;
+            }
+            Some(Err(_)) => {}
+            None => {
+                for p in parser.feed(line) {
+                    self.parsed(p, log)?;
+                }
+            }
         }
         Ok(())
     }
