@@ -203,3 +203,28 @@ fn the_vault_stays_out() {
     }
     assert!(!vaults.is_empty(), "the Vault is not on screen");
 }
+
+/// Puts a marked and then an unmarked test text on the clipboard.
+#[test]
+#[ignore = "uses the real clipboard"]
+fn a_private_clipboard_is_noticed() {
+    let set = |private: bool| {
+        let mark = if private {
+            "$d.SetData('ExcludeClipboardContentFromMonitorProcessing', $true, [IO.MemoryStream]::new([byte[]](1,0,0,0)));"
+        } else {
+            ""
+        };
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object Windows.Forms.DataObject; $d.SetData('Text','leap test'); {mark} [Windows.Forms.Clipboard]::SetDataObject($d,$true)"
+        );
+        assert!(
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", &script])
+                .status()
+                .unwrap()
+                .success()
+        );
+        plexar_leap::floor::clipboard_is_private()
+    };
+    assert_eq!((set(true), set(false)), (true, false));
+}

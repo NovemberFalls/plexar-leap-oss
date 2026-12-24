@@ -343,6 +343,45 @@ impl Floor {
     }
 }
 
+const PASTE: &[&str] = &["paste", "einfügen", "coller", "pegar", "incolla", "colar", "plakken"];
+
+/// Whether this may put the clipboard into an app. A right click counts: it
+/// pastes in a terminal and opens the menu with Paste elsewhere.
+pub fn may_paste(c: &Command, els: &[AxElement]) -> bool {
+    let pastes = |e: &AxElement| has(&words(e), PASTE);
+    match c.verb.as_str() {
+        "press" | "hold" => {
+            let raw = c.raw.to_lowercase();
+            let key = |k: &str| raw.split(|c: char| c == '+' || c.is_whitespace()).any(|part| part == k);
+            // A held key can make a shortcut with the next one.
+            c.verb == "hold" || key("v") || key("menu") || key("apps") || key("f10")
+        }
+        "el_press" => (els.iter()).any(|e| e.n.is_some_and(|n| i64::from(n) == c.int("el")) && pastes(e)),
+        "click" | "double" => {
+            c.args.get("button").and_then(Value::as_str) == Some("right")
+                || under(els, c.int("x"), c.int("y")).into_iter().any(pastes)
+        }
+        _ => false,
+    }
+}
+
+/// The app that filled the clipboard asked others to leave it alone, as
+/// password managers do. Its content is not read.
+#[cfg(windows)]
+pub fn clipboard_is_private() -> bool {
+    use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    // SAFETY: a constant string; neither call opens the clipboard.
+    unsafe {
+        let mark = RegisterClipboardFormatW(windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"));
+        mark != 0 && IsClipboardFormatAvailable(mark).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn clipboard_is_private() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +511,29 @@ mod tests {
         (top.w, top.h) = (20, 10);
         let v = Floor::default().check(&cmd("click 110 5"), &[top, el(1, "button", "Bold", 100)]);
         assert!(matches!(v, Verdict::Ask { unknown: true, .. }));
+    }
+
+    #[test]
+    fn everything_that_can_paste_is_known() {
+        let els = [el(1, "menuitem", "Paste", 0), el(2, "button", "Bold", 100)];
+        for l in [
+            "press ctrl+v",
+            "press ctrl+shift+v",
+            "press #1",
+            "click 15 5",
+            "click 300 300 right",
+        ] {
+            assert!(may_paste(&cmd(l), &els), "{l}");
+        }
+        for l in [
+            "press ctrl+c",
+            "press return",
+            "press #2",
+            "click 110 5",
+            "type \"v\"",
+            "scroll 5 5 0 100",
+        ] {
+            assert!(!may_paste(&cmd(l), &els), "{l}");
+        }
     }
 }

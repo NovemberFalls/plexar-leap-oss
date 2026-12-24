@@ -17,8 +17,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::board;
+use crate::canvas;
 use crate::desktop::{self, Desktop, Do, View};
-use crate::floor::{Floor, Verdict};
+use crate::floor::{self, Floor, Verdict};
 use crate::notes;
 use crate::planner::Planner;
 
@@ -87,8 +88,10 @@ struct TurnLog {
     done: Option<String>,
     /// Skip the rest of this turn (a line failed or was refused).
     skip: bool,
-    /// A window moved or an app opened: positions and numbers are stale.
+    /// A window moved, or an app or a menu opened: positions and numbers are stale.
     moved: bool,
+    /// Something was drawn: only a new picture shows how it came out.
+    drew: bool,
     /// End the task.
     end: Option<String>,
 }
@@ -331,6 +334,26 @@ impl<U: Ui> Engine<U> {
         (out, front)
     }
 
+    /// The white canvas of Paint, when it is in front: weaker models misjudge where it is.
+    fn canvas_text(&mut self, grid: bool) -> Option<String> {
+        let view = self.look.view;
+        let front = self.desktop.as_mut()?.windows(view).into_iter().next()?;
+        // shortcut: only Paint, add other drawing apps when one is needed
+        if front.app != "mspaint" || front.display != view.display {
+            return None;
+        }
+        let [x, y, w, h] = front.at?;
+        let size = self.look.size.map(f64::from);
+        let window = [x * size[0], y * size[1], (x + w) * size[0], (y + h) * size[1]].map(|v| v.max(0.0) as usize);
+        let (width, pixels) = pixels(&self.look.jpeg)?;
+        let found = canvas::find(&pixels, width, window, &self.look.elements)?;
+        let scale = if grid { size.map(|s| 1000.0 / s) } else { [1.0; 2] };
+        let [l, t, r, b] = [0, 1, 2, 3].map(|i| (found[i] as f64 * scale[i % 2]).round());
+        Some(format!(
+            "The white canvas you can draw on is from {l},{t} to {r},{b}. Keep every point inside it.\n"
+        ))
+    }
+
     /// Run one task to its end. Ok is what to tell the user.
     pub fn run(&mut self, planner: &mut dyn Planner, task: &str) -> Result<String, String> {
         planner.new_task();
@@ -365,6 +388,9 @@ impl<U: Ui> Engine<U> {
             let note = front.and_then(|app| Some((notes::about(self.notes.as_deref(), &app)?, app)));
             if let Some((note, app)) = note {
                 text.push_str(&format!("Notes about {app}:\n{note}\n"));
+            }
+            if let Some(canvas) = self.canvas_text(planner.grid()) {
+                text.push_str(&canvas);
             }
             let table = self.table_text();
             if !table.is_empty() {
@@ -587,8 +613,17 @@ impl<U: Ui> Engine<U> {
             }
             // Never take its word: it must have seen what the windows did.
             "done" if log.moved => {
-                log.notes
-                    .push("Not done yet: windows changed. Check the new screenshot, then write done or fix it.".into());
+                log.notes.push(
+                    "Not done yet: windows or menus changed. Check the new screenshot, then write done or fix it."
+                        .into(),
+                );
+                log.skip = true;
+                return Ok(());
+            }
+            "done" if log.drew => {
+                log.notes.push(
+                    "Not done yet: look at your drawing in the new screenshot, then write done or fix it.".into(),
+                );
                 log.skip = true;
                 return Ok(());
             }
@@ -613,7 +648,7 @@ impl<U: Ui> Engine<U> {
         }
         if log.moved && c.verb != "wait" {
             log.notes
-                .push("The rest was not run: windows changed, so look at the new screenshot first.".into());
+                .push("The rest was not run: windows or menus changed, so look at the new screenshot first.".into());
             log.skip = true;
             return Ok(());
         }
@@ -630,6 +665,18 @@ impl<U: Ui> Engine<U> {
     }
 
     fn command(&mut self, c: &Command, log: &mut TurnLog) -> Result<(), String> {
+        if self.mode != Mode::DryRun && floor::may_paste(c, &self.look.elements) && floor::clipboard_is_private() {
+            self.ui.line(format!(
+                "  refused: {} (the clipboard holds something private)",
+                shown(&c.raw)
+            ));
+            log.notes.push(format!(
+                "Refused: {} (the clipboard may hold a password; do not paste, tell the user to do that)",
+                shown(&c.raw)
+            ));
+            log.skip = true;
+            return Ok(());
+        }
         let mut confirmed = false;
         match self.floor.check(c, &self.look.elements) {
             Verdict::Allow => {}
@@ -707,6 +754,12 @@ impl<U: Ui> Engine<U> {
         }
         match result {
             Ok(_) => {
+                log.drew |= c.verb == "stroke";
+                // What is in the menu has no numbers yet, and the other numbers shift.
+                log.moved |= c.verb == "el_press"
+                    && (self.look.elements.iter())
+                        .find(|e| e.n.is_some_and(|n| i64::from(n) == c.int("el")))
+                        .is_some_and(|e| e.state.as_deref() == Some("collapsed"));
                 self.ui.line(format!("  ok      {}", shown(&c.raw)));
                 log.notes.push(format!("Ran: {}", shown(&c.raw)));
                 self.floor.ran(c, &self.look.elements);
@@ -787,6 +840,17 @@ impl<U: Ui> Engine<U> {
         };
         Ok(Some(result))
     }
+}
+
+/// The width and the pixels of a frame. None when it cannot be read: the canvas is only a help.
+#[cfg(windows)]
+fn pixels(jpeg: &[u8]) -> Option<(usize, Vec<u8>)> {
+    leap_windows::win::jpeg::Jpeg::new().ok()?.decode(jpeg).ok()
+}
+
+#[cfg(not(windows))]
+fn pixels(_: &[u8]) -> Option<(usize, Vec<u8>)> {
+    None
 }
 
 /// The points of a stroke.

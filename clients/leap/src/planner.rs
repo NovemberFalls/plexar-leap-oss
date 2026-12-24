@@ -78,7 +78,15 @@ Drawing (Paint and the like):
 - Work out the whole picture first: its corners, inside the white canvas, large and centered. Then write ALL its stroke lines in one reply, up to 40: here the limit of 6 does not hold.
 - Straight edges: only the corner points. Curves: many points. 3D: draw it in perspective, a far edge shorter than the near one, and give it a visible thickness.
 - Fill an area with the fill tool and a click inside its closed outline: choose the tool and the color once, then write the clicks for ALL areas in one reply, up to 40. Do not change tools in between. If a fill spills over the picture, press ctrl+z at once and close the gap in the outline.
-- Boards, tables and tiles: never work out their lines or fields yourself, use grid and checks. A chessboard in 3D: choose the pencil, grid with 8 8 and a far edge about 60% as long as the near one, one stroke for a strip under the near edge, choose the fill tool, then checks with the same ten numbers. All in one reply.
+- Boards, tables and tiles: never work out their lines or fields yourself, use grid and checks.
+- A chessboard in 3D takes these five lines, in this order. For a white canvas from 100,200 to 900,700, with Pencil as control 19 and Fill as control 20:
+press #19
+grid 340 260 660 260 800 600 200 600 8 8
+stroke 200 600 200 640 800 640 800 600
+press #20
+checks 340 260 660 260 800 600 200 600 8 8
+  When Pencil or Fill is not in your list, it is inside the Tools menu: write only press with the number of Tools. The next list has it; go on from there with the same corners.
+  Use the numbers of your own controls, and corners inside YOUR white canvas: its edges are given above the controls, or find them in the screenshot. The far edge (the first two corners) is shorter than the near one. Without press Fill the squares stay white. Do not write done in this reply: look at the picture first.
 - To start a drawing over: press ctrl+a, press delete, choose the pencil again. ctrl+z takes back only one stroke. Never draw over the rest of an earlier try.
 - Say in done only what you see. A chessboard without dark squares is not finished.
 - A few flaws are fine. When the picture can be recognized, write done. Never draw the same thing again over it.

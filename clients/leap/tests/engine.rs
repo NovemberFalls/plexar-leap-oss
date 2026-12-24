@@ -371,7 +371,12 @@ fn a_short_command_needs_no_planner() {
 
 #[test]
 fn a_drawing_goes_out_as_held_strokes() {
-    let (r, did) = desk(&["stroke 100 100 300 100 300 300\ndone \"drawn\"\n"], Answer::Yes);
+    let turns = [
+        "stroke 100 100 300 100 300 300\ndone \"too early\"\n",
+        "done \"drawn\"\n",
+    ];
+    let (r, did) = desk(&turns, Answer::Yes);
+    assert!(r.prompts[1].contains("look at your drawing"), "{}", r.prompts[1]);
     assert_eq!(r.outcome, Ok("done: drawn".into()));
     assert!(did.contains(&"point 0.08".to_string()), "{did:?}");
     let (r, _) = desk(&["stroke 100 100 1270 100\n", "done \"ok\"\n"], Answer::Yes);
@@ -439,4 +444,22 @@ fn a_board_becomes_its_lines_and_squares() {
         vec![],
     );
     assert!(r.prompts[1].contains("Not run: grid 1 2 3"), "{}", r.prompts[1]);
+}
+
+#[test]
+fn nothing_runs_on_old_numbers_after_a_menu_opened() {
+    let mut tools = node("button", "Tools", 200);
+    tools.state = Some("collapsed".into());
+    let turns = ["press #1\npress #2\n", "press #2\n", "done \"ok\"\n"];
+    let r = run_with(
+        Mode::Drive,
+        &turns,
+        Answer::Yes,
+        None,
+        vec![tools, node("button", "Bold", 300)],
+    );
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    assert!(r.prompts[1].contains("menus changed"), "{}", r.prompts[1]);
+    let acted: Vec<String> = r.desk.acted.borrow().iter().map(|a| a.0.clone()).collect();
+    assert_eq!(acted, ["Tools", "Bold"]);
 }

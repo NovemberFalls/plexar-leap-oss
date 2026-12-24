@@ -1,12 +1,12 @@
-//! JPEG encoding with the Windows Imaging Component: part of Windows, so no
-//! third-party encoder ships in the client.
+//! JPEG encoding and decoding with the Windows Imaging Component: part of Windows, so no
+//! third-party codec ships in the client.
 
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, IWICBitmapFrameEncode,
-    IWICImagingFactory, WICBitmapEncoderNoCache,
+    IWICImagingFactory, WICBitmapEncoderNoCache, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, IPropertyBag2, PROPBAG2};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
@@ -32,6 +32,28 @@ impl Jpeg {
         let factory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
             .map_err(err("factory"))?;
         Ok(Jpeg { factory })
+    }
+
+    /// The width and the pixels, three bytes each: blue, green, red.
+    pub fn decode(&self, jpeg: &[u8]) -> Result<(usize, Vec<u8>), String> {
+        // SAFETY: `jpeg` outlives the stream, and `out` has the size the copy is told.
+        unsafe {
+            let stream = self.factory.CreateStream().map_err(err("stream"))?;
+            stream.InitializeFromMemory(jpeg).map_err(err("stream"))?;
+            let decoder = self
+                .factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .map_err(err("decoder"))?;
+            let frame = decoder.GetFrame(0).map_err(err("frame"))?;
+            let image = WICConvertBitmapSource(&GUID_WICPixelFormat24bppBGR, &frame).map_err(err("format"))?;
+            let (mut w, mut h) = (0, 0);
+            image.GetSize(&mut w, &mut h).map_err(err("size"))?;
+            let mut out = vec![0; w as usize * h as usize * 3];
+            image
+                .CopyPixels(std::ptr::null(), w * 3, &mut out)
+                .map_err(err("pixels"))?;
+            Ok((w as usize, out))
+        }
     }
 
     pub fn encode(&self, img: &Bgra) -> Result<Vec<u8>, String> {

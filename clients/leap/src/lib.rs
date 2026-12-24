@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod board;
+pub mod canvas;
 pub mod claude;
 pub mod codex;
 pub mod desktop;
