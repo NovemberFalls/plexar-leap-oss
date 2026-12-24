@@ -1,0 +1,178 @@
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+let now;
+let busy = false;
+let steps = 0;
+
+const show = (id, on = true) => ($(id).hidden = !on);
+const fail = (e) => say(String(e), true);
+
+function say(text, bad = false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("bad", bad);
+  $("status").title = text; // the line may be too narrow for all of it
+}
+
+const idle = () => {
+  $("mic").classList.toggle("awake", now.always && now.awake);
+  if (!now.agreed) say("");
+  else if (!now.always) say("Hold right Ctrl and speak");
+  else say(now.awake ? "I\u2019m listening. Say \u201cLeap\u201d to pause" : "Say \u201cLeap\u201d to start talking");
+};
+
+function working(on) {
+  busy = on;
+  show("halt", on);
+  show("mode", !on);
+  $("gear").disabled = on;
+  $("mic").disabled = on || !now.agreed || now.always;
+}
+
+function card(name) {
+  name ??= now.agreed ? null : "consent";
+  for (const id of ["guide", "settings", "consent"]) show(id, id === name);
+  $("gear").ariaExpanded = String(name === "settings");
+  invoke("reading", { on: !!name });
+}
+
+function settings(open) {
+  card(open ? "settings" : null);
+  if (!open) return;
+  show("setup", !now.agreed);
+  show("wrong", false);
+  $("key").value = "";
+  const list = $("planners");
+  list.querySelectorAll("label").forEach((l) => l.remove());
+  for (const p of now.planners) {
+    const label = document.createElement("label");
+    const radio = Object.assign(document.createElement("input"), {
+      type: "radio", name: "planner", value: p.id, checked: p.id === now.planner,
+    });
+    const pays = Object.assign(document.createElement("span"), { className: "small", textContent: p.pays });
+    label.append(radio, p.name, pays);
+    list.append(label);
+  }
+  picked();
+}
+
+const chosen = () => now.planners.find((p) => p.id === document.querySelector("[name=planner]:checked")?.value);
+
+function picked() {
+  const p = chosen();
+  show("keyrow", !!p?.key);
+  show("getkey", !!p?.page);
+  $("key").placeholder = p?.ready ? "Saved. Type a new one to replace it" : "Paste your key";
+}
+
+function guide() {
+  $("hush").checked = !now.guide;
+  $("next").textContent = now.agreed ? "Got it" : "Next";
+  card("guide");
+}
+
+async function load(starting = false) {
+  now = await invoke("state");
+  $("version").textContent = `Version ${now.version}`;
+  $("who").textContent = now.recipient || "nobody";
+  // A planner without its key cannot say who receives the screen.
+  if (starting && now.guide) guide();
+  else settings(now.recipient === null);
+  $("mode").ariaChecked = String(now.always);
+  working(busy);
+  if (!busy && !$("status").textContent) idle();
+}
+
+$("planners").addEventListener("change", picked);
+$("gear").onclick = () => settings($("settings").hidden);
+$("other").onclick = () => settings(true);
+$("back").onclick = () => settings(false);
+$("close").onclick = () => {
+  say("Closing");
+  invoke("quit");
+};
+
+$("how").onclick = guide;
+$("notes").onclick = () => invoke("show_notes").catch(fail);
+$("errors").onclick = () => invoke("show_errors").catch(fail);
+$("getkey").onclick = () => invoke("get_key", { planner: chosen().id }).catch(fail);
+$("next").onclick = async () => {
+  now.guide = !$("hush").checked;
+  await invoke("guide", { show: now.guide }).catch(fail);
+  settings(!now.agreed);
+};
+
+$("save").onclick = async () => {
+  show("wrong", false);
+  $("save").disabled = true;
+  $("save").textContent = "Checking";
+  try {
+    await invoke("choose", { planner: chosen().id, key: $("key").value || null });
+    await load();
+  } catch (e) {
+    $("wrong").textContent = e;
+    show("wrong");
+  }
+  $("save").disabled = false;
+  $("save").textContent = "Save";
+};
+$("ok").onclick = () => invoke("agree").then(() => load()).catch(fail);
+
+$("halt").onclick = () => {
+  say("Stopping");
+  invoke("stop");
+};
+$("mode").onclick = async () => {
+  await invoke("always", { on: !now.always }).catch(fail);
+  $("status").textContent = "";
+  await load();
+};
+
+const hold = (on) => invoke("hold", { on });
+$("mic").onpointerdown = (e) => {
+  e.currentTarget.setPointerCapture(e.pointerId);
+  hold(true);
+};
+for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) $("mic").addEventListener(end, () => hold(false));
+$("mic").onkeydown = (e) => e.key === " " && !e.repeat && hold(true);
+$("mic").onkeyup = (e) => e.key === " " && hold(false);
+$("mic").onblur = () => hold(false);
+
+listen("voice", ({ payload: v }) => {
+  $("mic").classList.toggle("on", "level" in v || !!v.listen);
+  if ("level" in v) return $("mic").style.setProperty("--level", Math.min(1, Math.sqrt(v.level) * 2.5));
+  if ("get" in v) say(`Downloading the speech model, once: ${v.get}% of 2.4 GB`);
+  if (v.load) say("Starting the speech model");
+  if (v.idle) idle();
+  if (v.listen) say("Listening");
+  if (v.think) say("Understanding");
+  if (v.nothing) say("I heard nothing.");
+  if (v.error) say(v.error, true);
+  if (v.logged) say(v.logged);
+  if ("awake" in v) {
+    now.awake = v.awake;
+    idle();
+  }
+  if (v.task && busy) say(`Next: ${v.task}`);
+});
+
+listen("begin", ({ payload }) => {
+  settings(false);
+  steps = 0;
+  working(true);
+  say(payload);
+});
+
+listen("line", ({ payload }) => {
+  if (payload.startsWith("(")) return; // timings
+  if (payload.startsWith("ok")) steps += 1;
+  say(payload.replace(/^(ok|failed|refused:)\s+/, (_, w) => (w === "ok" ? `Step ${steps}: ` : "Did not work: ")));
+});
+listen("done", ({ payload }) => {
+  working(payload.more);
+  say(payload.text, !payload.ok && !payload.text.startsWith("stopped"));
+});
+
+new ResizeObserver(() => invoke("fit", { height: $("bar").offsetHeight })).observe($("bar"));
+load(true).catch(fail);

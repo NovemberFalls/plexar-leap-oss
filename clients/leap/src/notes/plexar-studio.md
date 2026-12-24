@@ -1,0 +1,9 @@
+- Sessions are terminal panes in the view WORK. Other views are in the bar on the left: PROJECTS, CHAT, TASKS, FLEET, SETTINGS.
+- New session: ctrl+shift+n, fill "Working directory", press "Create session".
+- Another session: press "Select session NAME" at the top. That does not put the cursor in its terminal.
+- Next or previous page of panes: the buttons "Next page" and "Previous page" at the bottom right. They exist only in "Grid layout" with more than one page. Panes on a page: "1 pane" to "8 panes", next to them.
+- Write to a session: show it, press its "Terminal input", check that this pane has the cursor, then type. Return sends.
+- Do not press ctrl+3 to ctrl+8 in a terminal: ctrl+3 is Esc and can interrupt the session. ctrl+c without a selection interrupts it too.
+- Any view or session by name: press "Open command palette", type the name, return.
+- Projects: ctrl+shift+e. Search in a terminal: ctrl+shift+f. Bigger or smaller text: ctrl+= and ctrl+-.
+- "Hide pane" keeps the session running. "Close session" ENDS it: only when the user asked for that. Many buttons have that same name: compare their places with the picture, and when it is not certain which one, write done "unclear: " and ask.

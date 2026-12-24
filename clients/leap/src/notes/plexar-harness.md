@@ -1,0 +1,4 @@
+- New session: the button "New session" in the sidebar. Another session: click its title in the sidebar; "Search sessions" finds one.
+- The message box is the text box at the bottom. Return sends, shift+return makes a new line. While it works, return queues the message.
+- Stop: the button "Stop generating", there while the message box is empty.
+- "Waiting for approval" with "Reject" and "Allow once" is for the person: tell them what it asks. Never change the permission mode.

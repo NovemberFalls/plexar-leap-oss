@@ -1,0 +1,8 @@
+- Connect: "Computers", then in the row of the computer "View screen" (look only) or "Remote control". "Connecting" can mean that a person there must allow it: wait.
+- A viewer window is called "NAME - monitor N - Plexar Remote". Its picture is the other computer: click it first, keys go there only while it has the focus.
+- "Take control" switches between looking and control. Disabled: this helper may only look.
+- Alt+Tab, Start, Task Manager, Alt+F4 there: the "Send keys" list. Do not press Ctrl+Alt+Shift+F, use the "All keys" and "Full screen" buttons.
+- "Side panel" opens Chat, AI, Tools and Files. Send files: Files, "Send files", then the Windows file box. Get files: "Browse files", select, "Save to this computer".
+- Disconnect: close the viewer window.
+- Leave to a person: "Allow NAME to connect?", support code warnings, Allow in the AI tab, "Ask the person first" and permission levels.
+- Only when the user asked for exactly that: "Force close", "Run", "Run as administrator", "Remove saved key".

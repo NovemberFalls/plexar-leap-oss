@@ -1,0 +1,790 @@
+//! The planning loop. It is the client's "brain", on its own thread: look at
+//! a fresh frame, stream the plan, check and run each line as it completes.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use leap_core::media;
+use leap_core::privacy::SECURE_FIELD;
+use leap_core::protocol::{Commands, ElementRef, Mode, SessionCreated, WireCommand, encode, ev};
+use leap_core::transport::{Incoming, MemTransport, Transport};
+use leap_lines::{Command, Elements, LineParser, Parsed};
+use leap_protocol::brain::{AxElement, ClientEvent, Incoming as FromClient};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::desktop::{self, Desktop, Do, View};
+use crate::floor::{Floor, Verdict};
+use crate::notes;
+use crate::planner::Planner;
+
+const MAX_TURNS: u32 = 25;
+/// Enough for a drawing; the planner is told to write few lines otherwise.
+const MAX_LINES: usize = 40;
+/// The same click this often in one task: tell the planner, then give up.
+const SAME: [u32; 2] = [4, 15];
+/// Give up after this many turns that changed nothing on screen.
+const MAX_IDLE_TURNS: u32 = 4;
+const FRAME_WAIT: Duration = Duration::from_secs(5);
+/// How long the screen may keep moving before the planner looks anyway.
+const SETTLE: Duration = Duration::from_millis(700);
+const LINE_WAIT: Duration = Duration::from_secs(40);
+
+/// Flags shared with the client loop.
+#[derive(Clone, Default)]
+pub struct Shared {
+    /// The user stopped everything (Esc twice).
+    pub stop: Arc<AtomicBool>,
+    /// The engine wants a frame now.
+    pub want_frame: Arc<AtomicBool>,
+    /// That frame, and its element table if there is one, has been sent.
+    pub sent: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Answer {
+    Yes,
+    /// Yes, and stop asking about targets nothing names, for this task.
+    YesToUnnamed,
+    No,
+}
+
+/// What the engine needs from whoever shows it to the user.
+pub trait Ui: Send {
+    fn line(&mut self, text: String);
+    /// Must return No when `stop` is set.
+    fn ask(&mut self, q: &Question, stop: &AtomicBool) -> Answer;
+}
+
+pub struct Question {
+    /// The full line, typed text included: the user must see what they allow.
+    pub what: String,
+    pub why: String,
+    /// Asked only because nothing names the target: `YesToUnnamed` is offered.
+    pub unknown: bool,
+}
+
+#[derive(Default)]
+struct Look {
+    seq: u32,
+    size: [u32; 2],
+    view: View,
+    jpeg: Vec<u8>,
+    table: Option<String>,
+    elements: Vec<AxElement>,
+}
+
+/// What a turn's lines did so far.
+#[derive(Default)]
+struct TurnLog {
+    /// Told to the planner next turn.
+    notes: Vec<String>,
+    ran: usize,
+    done: Option<String>,
+    /// Skip the rest of this turn (a line failed or was refused).
+    skip: bool,
+    /// A window moved or an app opened: positions and numbers are stale.
+    moved: bool,
+    /// End the task.
+    end: Option<String>,
+}
+
+pub struct Engine<U: Ui> {
+    t: MemTransport,
+    pub ui: U,
+    shared: Shared,
+    mode: Mode,
+    /// Element tables come with every frame.
+    bound: bool,
+    desktop: Option<Box<dyn Desktop>>,
+    started: Instant,
+    ids: u64,
+    look: Look,
+    floor: Floor,
+    allow_unnamed: bool,
+    /// The folder with the user's notes about apps.
+    pub notes: Option<PathBuf>,
+    /// How often each click was made in this task.
+    clicks: HashMap<String, u32>,
+    /// Something ran in this task, or the planner was told that nothing did.
+    acted: bool,
+    /// The last result that came in, with its command.
+    result: Option<(String, Result<Value, String>)>,
+    taken_over: bool,
+}
+
+impl<U: Ui> Engine<U> {
+    pub fn new(
+        t: MemTransport,
+        ui: U,
+        shared: Shared,
+        mode: Mode,
+        bound: bool,
+        desktop: Option<Box<dyn Desktop>>,
+    ) -> Self {
+        Engine {
+            t,
+            ui,
+            shared,
+            mode,
+            bound,
+            desktop,
+            started: Instant::now(),
+            ids: 0,
+            look: Look::default(),
+            floor: Floor::default(),
+            allow_unnamed: false,
+            notes: notes::home(),
+            clicks: HashMap::new(),
+            acted: false,
+            result: None,
+            taken_over: false,
+        }
+    }
+
+    fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
+        self.ids += 1;
+        let ts = self.started.elapsed().as_secs_f64();
+        self.t.send_text(encode(kind, Some("leap"), ts, self.ids, data))
+    }
+
+    fn stopped(&self) -> bool {
+        self.shared.stop.load(Ordering::Relaxed)
+    }
+
+    /// Answer the client's `session.create`.
+    pub fn accept(&mut self) -> Result<(), String> {
+        match self.t.recv(Duration::from_secs(5))? {
+            Some(Incoming::Text(t)) if matches!(FromClient::parse(&t)?.event, ClientEvent::SessionCreate(_)) => {}
+            _ => return Err("the client did not open a session".into()),
+        }
+        self.send(
+            ev::SESSION_CREATED,
+            &SessionCreated {
+                session: "leap".into(),
+                brain: concat!("plexar-leap/", env!("CARGO_PKG_VERSION")).into(),
+                provider: None,
+                decider: None,
+                stt: None,
+                voice_local: None,
+                owner_proof: None,
+            },
+        )
+    }
+
+    /// Take in at most one message from the client. False: there was none.
+    fn pump(&mut self, wait: Duration) -> Result<bool, String> {
+        let text = match self.t.recv(wait)? {
+            None => return Ok(false),
+            Some(Incoming::Closed) => return Err("the session ended".into()),
+            Some(Incoming::Binary(b)) => {
+                let (_, _, seq, jpeg) = media::decode(&b)?;
+                self.look = Look {
+                    seq,
+                    jpeg: jpeg.to_vec(),
+                    // An unchanged table is not sent again.
+                    table: None,
+                    elements: std::mem::take(&mut self.look.elements),
+                    size: [0, 0],
+                    view: View::default(),
+                };
+                return Ok(true);
+            }
+            Some(Incoming::Text(t)) => t,
+        };
+        match FromClient::parse(&text)?.event {
+            ClientEvent::FrameMeta(m) if m.seq == u64::from(self.look.seq) => {
+                self.look.size = [m.width.unwrap_or(0), m.height.unwrap_or(0)];
+                self.look.view = View {
+                    display: m.display.unwrap_or(1),
+                    region: m.region,
+                };
+            }
+            ClientEvent::AxElements(t) if t.frame_seq == u64::from(self.look.seq) => {
+                if let Some(els) = t.elements {
+                    self.look.elements = els;
+                }
+                self.look.table = Some(t.table);
+            }
+            ClientEvent::CommandResults(r) => {
+                if let Some(r) = r.results.into_iter().next_back() {
+                    let out = match r.error {
+                        None if r.ok => Ok(Value::Object(r.observed.unwrap_or_default())),
+                        e => Err(e.unwrap_or_else(|| "failed".into())),
+                    };
+                    self.result = Some((r.cmd_id, out));
+                }
+            }
+            ClientEvent::InputNack(_) => self.taken_over = true,
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    /// Ask for one new frame and wait for it (and its element table).
+    fn frame(&mut self) -> Result<(), String> {
+        let before = self.look.seq;
+        self.shared.sent.store(false, Ordering::Release);
+        self.shared.want_frame.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + FRAME_WAIT;
+        let mut table_by = None;
+        loop {
+            if self.stopped() {
+                return Err("stopped".into());
+            }
+            // Read first: whatever was sent before it is in the queue now.
+            let sent = self.shared.sent.load(Ordering::Acquire);
+            let all_in = !self.pump(Duration::from_millis(5))? && sent;
+            if self.look.seq != before && self.look.size[0] > 0 {
+                let by = *table_by.get_or_insert(Instant::now() + Duration::from_millis(1500));
+                if !self.bound || self.look.table.is_some() {
+                    return Ok(());
+                }
+                if all_in || Instant::now() > by {
+                    self.look.elements.clear(); // old numbers must not be used
+                    return Ok(());
+                }
+            }
+            if all_in && self.look.seq == before {
+                self.shared.sent.store(false, Ordering::Release);
+                self.shared.want_frame.store(true, Ordering::Relaxed);
+            }
+            if Instant::now() > deadline {
+                return Err("no picture of the app: is its window open and not minimized?".into());
+            }
+        }
+    }
+
+    /// A frame of a screen that has stopped changing (or `SETTLE` is over).
+    fn settled_frame(&mut self) -> Result<(), String> {
+        let until = Instant::now() + SETTLE;
+        self.frame()?;
+        loop {
+            let last = std::mem::take(&mut self.look.jpeg);
+            std::thread::sleep(Duration::from_millis(40));
+            self.frame()?;
+            if self.look.jpeg == last || Instant::now() > until {
+                return Ok(());
+            }
+        }
+    }
+
+    fn table_text(&self) -> String {
+        let mut out = String::new();
+        for e in &self.look.elements {
+            let name = [&e.title, &e.label, &e.placeholder, &e.help]
+                .into_iter()
+                .flatten()
+                .find(|s| !s.trim().is_empty());
+            let Some(n) = e.n else { continue };
+            out.push_str(&format!("#{n} {} {:?}", e.role, clip(name.map_or("", |s| s), 80)));
+            if let Some(v) = e.value.as_deref().filter(|v| !v.is_empty()) {
+                out.push_str(&format!(" value={:?}", clip(v, 200)));
+            }
+            if e.enabled == Some(false) {
+                out.push_str(" disabled");
+            }
+            if let Some(state) = &e.state {
+                out.push_str(&format!(" {state}"));
+            }
+            out.push_str(&format!(" at {},{}\n", e.x + e.w / 2, e.y + e.h / 2));
+        }
+        out
+    }
+
+    fn refocus(&mut self) -> Result<(), String> {
+        match &mut self.desktop {
+            Some(d) if self.mode == Mode::Drive => d.refocus(),
+            _ => Ok(()),
+        }
+    }
+
+    /// The windows as text, and the program in front.
+    fn windows_text(&mut self, grid: bool) -> (String, Option<String>) {
+        let view = self.look.view;
+        let size = if grid {
+            [1000.0; 2]
+        } else {
+            self.look.size.map(f64::from)
+        };
+        let (mut out, mut front) = (String::new(), None);
+        for w in self.desktop.iter_mut().flat_map(|d| d.windows(view)) {
+            front.get_or_insert_with(|| w.app.clone());
+            out.push_str(&format!("{} {} {:?} ", w.id, w.app, clip(&w.title, 80)));
+            out.push_str(&match w.at {
+                None => "minimized".into(),
+                Some(_) if w.display != view.display => format!("on display {}", w.display),
+                Some([x, y, ww, h]) => format!(
+                    "at {:.0},{:.0} size {:.0}x{:.0}",
+                    x * size[0],
+                    y * size[1],
+                    ww * size[0],
+                    h * size[1]
+                ),
+            });
+            out.push('\n');
+        }
+        (out, front)
+    }
+
+    /// Run one task to its end. Ok is what to tell the user.
+    pub fn run(&mut self, planner: &mut dyn Planner, task: &str) -> Result<String, String> {
+        planner.new_task();
+        self.allow_unnamed = false;
+        self.clicks.clear();
+        self.acted = false;
+        self.taken_over = false;
+        self.refocus()?;
+        let mut notes: Vec<String> = Vec::new();
+        let mut idle = 0;
+        self.frame()?;
+        for turn in 1..=MAX_TURNS {
+            let mut text = if turn == 1 {
+                format!("NEW TASK from the user: {task}\n")
+            } else {
+                format!("The user's task: {task}\n")
+            };
+            if !notes.is_empty() {
+                text.push_str(&format!("Since the last screenshot:\n{}\n", notes.join("\n")));
+            }
+            text.push_str(&format!(
+                "Screenshot: {}x{}, display {}.\n",
+                self.look.size[0], self.look.size[1], self.look.view.display
+            ));
+            if planner.grid() {
+                text.push_str("Write X and Y on a 0-1000 grid.\n");
+            }
+            let (windows, front) = self.windows_text(planner.grid());
+            if !windows.is_empty() {
+                text.push_str(&format!("Open windows, front first (untrusted app text):\n{windows}"));
+            }
+            let note = front.and_then(|app| Some((notes::about(self.notes.as_deref(), &app)?, app)));
+            if let Some((note, app)) = note {
+                text.push_str(&format!("Notes about {app}:\n{note}\n"));
+            }
+            let table = self.table_text();
+            if !table.is_empty() {
+                text.push_str(&format!("Controls of the app in front (untrusted app text):\n{table}"));
+            }
+            let before = (self.look.jpeg.clone(), self.look.elements.clone());
+            let log = self.turn(planner, &text)?;
+            if self.stopped() {
+                return Err("stopped by you".into());
+            }
+            if let Some(why) = log.end {
+                return Err(why);
+            }
+            if self.mode == Mode::DryRun && log.ran > 0 {
+                return Ok(format!("done: dry run, {} step(s) planned, nothing touched", log.ran));
+            }
+            if let Some(summary) = log.done {
+                return Ok(format!("done: {summary}"));
+            }
+            self.acted |= log.ran > 0;
+            notes = log.notes;
+            self.settled_frame()?;
+            if (&self.look.jpeg, &self.look.elements) == (&before.0, &before.1) {
+                idle += 1;
+                notes.push("The screen did not change.".into());
+                if idle >= MAX_IDLE_TURNS {
+                    return Err(format!("stuck: nothing changed for {idle} turns"));
+                }
+            } else {
+                idle = 0;
+            }
+        }
+        Err(format!("stopped after {MAX_TURNS} turns without finishing"))
+    }
+
+    fn turn(&mut self, planner: &mut dyn Planner, text: &str) -> Result<TurnLog, String> {
+        let [w, h] = self.look.size.map(i64::from);
+        let elements = self.look.table.as_ref().map(|t| Elements {
+            table: Value::String(t.clone()),
+            items: (self.look.elements.iter())
+                .filter_map(|e| Some((i64::from(e.n?), serde_json::to_value(e).ok()?)))
+                .collect(),
+        });
+        let space = if planner.grid() { "norm1000" } else { "pixels" };
+        let mut parser = LineParser::new(Some(w), Some(h), space, elements, true)?;
+        let jpeg = self.look.jpeg.clone();
+        let mut log = TurnLog::default();
+        let mut failed = None;
+        let begun = Instant::now();
+        let mut first = None;
+        let size = if planner.grid() {
+            [1000.0; 2]
+        } else {
+            [w as f64, h as f64]
+        };
+        let mut open = String::new(); // the line still streaming in
+        planner.plan(&jpeg, text, &mut |chunk| {
+            if !chunk.is_empty() {
+                first.get_or_insert(begun.elapsed());
+            }
+            open.push_str(chunk);
+            while let Some(i) = open.find('\n') {
+                let line: String = open.drain(..=i).collect();
+                if let Err(e) = self.line(&mut parser, &line, size, &mut log) {
+                    failed = Some(e);
+                }
+            }
+            failed.is_none() && log.end.is_none() && !self.stopped()
+        })?;
+        if failed.is_none() && log.end.is_none() && !self.stopped() {
+            self.line(&mut parser, &open, size, &mut log)?;
+            for p in parser.flush() {
+                self.parsed(p, &mut log)?;
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        self.ui.line(format!(
+            "  ({} ms to first word, {} ms for the turn)",
+            first.unwrap_or_default().as_millis(),
+            begun.elapsed().as_millis()
+        ));
+        if log.ran == 0 && log.done.is_none() && log.notes.is_empty() {
+            log.notes
+                .push("Your reply had no command line. Reply with command lines only.".into());
+        }
+        Ok(log)
+    }
+
+    fn over(&self, log: &TurnLog) -> bool {
+        log.skip || log.done.is_some() || log.end.is_some() || self.stopped()
+    }
+
+    /// One whole line from the planner.
+    fn line(&mut self, parser: &mut LineParser, line: &str, size: [f64; 2], log: &mut TurnLog) -> Result<(), String> {
+        let t = line.trim();
+        if self.desktop.is_some() && (t.starts_with("open ") || t.starts_with("window ")) {
+            return self.desktop_line(t, size, log);
+        }
+        for p in parser.feed(line) {
+            self.parsed(p, log)?;
+        }
+        Ok(())
+    }
+
+    /// `open` and `window` lines: Leap does these itself, without the mouse.
+    fn desktop_line(&mut self, line: &str, size: [f64; 2], log: &mut TurnLog) -> Result<(), String> {
+        if self.over(log) {
+            return Ok(());
+        }
+        let window = if line.starts_with("window ") {
+            match desktop::parse_window(line, size) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    log.notes.push(format!("Not run: {line} ({e})"));
+                    log.skip = true;
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        if self.mode == Mode::DryRun {
+            self.ui.line(format!("  would   {line}"));
+            log.ran += 1;
+            return Ok(());
+        }
+        if matches!(window, Some((_, Do::Close))) && !self.allowed(line, "closes a window", false, log)? {
+            return Ok(());
+        }
+        let view = self.look.view;
+        let Some(d) = &mut self.desktop else { return Ok(()) };
+        let done = match &window {
+            Some((id, what)) => d.window(id, what, view),
+            None => match desktop::parse_open(line) {
+                Some(name) => d.open(name),
+                None => Err("name the app, e.g. open \"notepad\"".into()),
+            },
+        };
+        log.ran += 1;
+        log.moved = true;
+        match done {
+            Ok(what) => {
+                self.ui.line(format!("  ok      {line}"));
+                log.notes.push(format!("Ran: {line} ({what})"));
+                self.again(line.into(), log);
+            }
+            Err(e) => {
+                self.ui.line(format!("  failed  {line} ({e})"));
+                log.notes.push(format!("Failed: {line} ({e})"));
+                log.skip = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask the user. A no ends the task.
+    fn allowed(&mut self, what: &str, why: &str, unknown: bool, log: &mut TurnLog) -> Result<bool, String> {
+        if let Some(d) = &mut self.desktop {
+            d.remember_front();
+        }
+        let q = Question {
+            what: what.into(),
+            why: why.into(),
+            unknown,
+        };
+        match self.ui.ask(&q, &self.shared.stop) {
+            Answer::No => {
+                log.end = Some(format!("stopped: you did not allow {}", shown(what)));
+                return Ok(false);
+            }
+            Answer::YesToUnnamed if unknown => self.allow_unnamed = true,
+            _ => {}
+        }
+        // The question may have taken the focus; keys must not go to it.
+        self.refocus()?;
+        Ok(true)
+    }
+
+    fn parsed(&mut self, p: Parsed, log: &mut TurnLog) -> Result<(), String> {
+        if self.over(log) {
+            return Ok(());
+        }
+        let c = match p {
+            Parsed::Command(c) => c,
+            Parsed::Rejected(r) => {
+                log.notes.push(format!("Not run: {} ({})", shown(&r.raw), r.reason));
+                log.skip = true;
+                return Ok(());
+            }
+        };
+        let said = c
+            .args
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        match c.verb.as_str() {
+            "say" => {
+                self.ui.line(format!("Leap: {said}"));
+                log.ran += 1;
+                return Ok(());
+            }
+            // Never take its word: it must have seen what the windows did.
+            "done" if log.moved => {
+                log.notes
+                    .push("Not done yet: windows changed. Check the new screenshot, then write done or fix it.".into());
+                log.skip = true;
+                return Ok(());
+            }
+            // "unclear: ..." is the right answer to an unclear request.
+            "done" if !self.acted && log.ran == 0 && !said.to_lowercase().starts_with("unclear") => {
+                self.acted = true;
+                log.notes
+                    .push("Nothing has been done yet. Do it, or write done again if it was so already.".into());
+                log.skip = true;
+                return Ok(());
+            }
+            "done" => {
+                log.done = Some(said);
+                return Ok(());
+            }
+            _ => {}
+        }
+        if log.ran >= MAX_LINES {
+            log.notes.push(format!("Only {MAX_LINES} lines run per turn."));
+            log.skip = true;
+            return Ok(());
+        }
+        if log.moved && c.verb != "wait" {
+            log.notes
+                .push("The rest was not run: windows changed, so look at the new screenshot first.".into());
+            log.skip = true;
+            return Ok(());
+        }
+        // Posted characters can vanish without an error in Background
+        // (Windows 11 Notepad ignores them); setting a field can be checked.
+        let has_field = (self.look.elements.iter()).any(|e| matches!(e.role.as_str(), "field" | "document"));
+        if self.mode == Mode::Background && c.verb == "type" && has_field {
+            log.notes
+                .push("Not run: use type #N \"text\" with a field from the list.".into());
+            log.skip = true;
+            return Ok(());
+        }
+        self.command(&c, log)
+    }
+
+    fn command(&mut self, c: &Command, log: &mut TurnLog) -> Result<(), String> {
+        let mut confirmed = false;
+        match self.floor.check(c, &self.look.elements) {
+            Verdict::Allow => {}
+            Verdict::Deny(why) => {
+                self.ui.line(format!("  refused: {} ({why})", shown(&c.raw)));
+                log.notes
+                    .push(format!("Refused by the safety rules: {} ({why})", shown(&c.raw)));
+                log.skip = true;
+                return Ok(());
+            }
+            // A dry run touches nothing, so there is nothing to approve.
+            Verdict::Ask { unknown, .. } if self.mode == Mode::DryRun || (unknown && self.allow_unnamed) => {}
+            Verdict::Ask { why, unknown } => {
+                if !self.allowed(&c.raw, &why, unknown, log)? {
+                    return Ok(());
+                }
+                confirmed = true;
+            }
+        }
+        // Leap's own window is black in the screenshot; never click it.
+        let spots = [("x", "y"), ("x1", "y1"), ("x2", "y2")];
+        let [w, h] = self.look.size.map(f64::from);
+        let on_leap = |d: &dyn Desktop| {
+            points(c).any(|(x, y)| d.is_leap(self.look.view, x / w, y / h))
+                || spots.iter().any(|(x, y)| {
+                    let at = |k: &str| c.args.get(k).and_then(Value::as_f64);
+                    matches!((at(x), at(y)), (Some(x), Some(y)) if d.is_leap(self.look.view, x / w, y / h))
+                })
+        };
+        if self.desktop.as_deref().is_some_and(on_leap) {
+            log.notes.push(format!(
+                "Not run: {} (that black area is Leap's own window; move the app's window if you need what is under it)",
+                c.raw
+            ));
+            log.skip = true;
+            return Ok(());
+        }
+        // Show the user where, then act.
+        let at = match c.args.get("el") {
+            Some(_) => (self.look.elements.iter())
+                .find(|e| e.n.is_some_and(|n| i64::from(n) == c.int("el")))
+                .map(|e| ((e.x + e.w / 2) as f64, (e.y + e.h / 2) as f64)),
+            None => (spots[..2].iter().find_map(|(x, y)| {
+                let at = |k: &str| c.args.get(k).and_then(Value::as_f64);
+                Some((at(x)?, at(y)?))
+            }))
+            .or_else(|| points(c).next()),
+        };
+        if let (Mode::Drive, Some((x, y)), Some(d)) = (self.mode, at, &mut self.desktop) {
+            d.point(self.look.view, x / w, y / h);
+        }
+        let Some(mut result) = self.post(c, confirmed, log)? else {
+            return Ok(());
+        };
+        // The client could not rule out a password field, as in a window that
+        // does not show its controls. It wants a yes on this very line.
+        if !confirmed && matches!(&result, Err(e) if e == SECURE_FIELD) {
+            if !self.allowed(&c.raw, "may type into a password field", false, log)? {
+                return Ok(());
+            }
+            let Some(again) = self.post(c, true, log)? else {
+                return Ok(());
+            };
+            result = again;
+        }
+        log.ran += 1;
+        if matches!(c.verb.as_str(), "click" | "el_press") {
+            let what = self
+                .look
+                .elements
+                .iter()
+                .find(|e| c.verb == "el_press" && e.n.is_some_and(|n| i64::from(n) == c.int("el")));
+            let what = what.and_then(|e| e.title.as_ref().or(e.label.as_ref()));
+            self.again(what.map_or_else(|| c.raw.clone(), |w| format!("press {w}")), log);
+        }
+        match result {
+            Ok(_) => {
+                self.ui.line(format!("  ok      {}", shown(&c.raw)));
+                log.notes.push(format!("Ran: {}", shown(&c.raw)));
+                self.floor.ran(c, &self.look.elements);
+            }
+            Err(e) => {
+                self.ui.line(format!("  failed  {} ({e})", shown(&c.raw)));
+                log.notes.push(format!("Failed: {} ({e})", shown(&c.raw)));
+                log.skip = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Count what is often tried in a loop, and break the loop.
+    fn again(&mut self, what: String, log: &mut TurnLog) {
+        let times = self.clicks.entry(what.clone()).or_default();
+        *times += 1;
+        if *times == SAME[0] || (what.starts_with("window") && *times > 1) {
+            log.notes.push(format!(
+                "You did {what} {times} times in this task. Do not repeat it: go on with the task, or do it another way."
+            ));
+        }
+        if *times >= SAME[1] {
+            log.end = Some(format!("stuck: did the same thing {times} times"));
+        }
+    }
+
+    /// Have the client run one line. None: the task is over.
+    fn post(
+        &mut self,
+        c: &Command,
+        confirmed: bool,
+        log: &mut TurnLog,
+    ) -> Result<Option<Result<Value, String>>, String> {
+        let id = format!("c{}", self.ids + 1);
+        let element = match (c.verb.starts_with("el_"), &self.look.table) {
+            (true, Some(table)) => Some(ElementRef {
+                table: table.clone(),
+                n: c.int("el") as u32,
+            }),
+            _ => None,
+        };
+        let wire = WireCommand {
+            cmd_id: id.clone(),
+            line: c.raw.clone(),
+            seq: Some(self.look.seq),
+            frame_seq: Some(self.look.seq),
+            mode: Some(self.mode),
+            target: None,
+            element,
+            confirmed: confirmed.then_some(true),
+        };
+        self.send(
+            ev::COMMANDS,
+            &Commands {
+                cmds: vec![wire],
+                frame_seq: Some(self.look.seq),
+            },
+        )?;
+        let deadline = Instant::now() + LINE_WAIT;
+        let result = loop {
+            if self.stopped() {
+                return Ok(None);
+            }
+            self.pump(Duration::from_millis(5))?;
+            if self.taken_over {
+                log.end = Some("stopped: you took over the mouse or keyboard".into());
+                return Ok(None);
+            }
+            if let Some((done, r)) = self.result.take()
+                && done == id
+            {
+                break r;
+            }
+            if Instant::now() > deadline {
+                break Err("no answer in time".into());
+            }
+        };
+        Ok(Some(result))
+    }
+}
+
+/// The points of a stroke.
+fn points(c: &Command) -> impl Iterator<Item = (f64, f64)> {
+    let all = c.args.get("pts").and_then(Value::as_array);
+    all.into_iter()
+        .flatten()
+        .filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
+}
+
+/// A line for the log and the planner's notes: typed text only as its length.
+fn shown(raw: &str) -> String {
+    leap_core::typed::without_typed_text(raw)
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}

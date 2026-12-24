@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Plexar Leap",
+  "mainBinaryName": "plexar-leap",
+  "identifier": "dev.plexar.leap",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Plexar Leap",
+        "width": 480,
+        "height": 42,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "visible": false,
+        "windowEffects": { "effects": ["acrylic"] }
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Plexar",
+    "resources": { "transcribe/": "transcribe/" },
+    "icon": ["icons/icon.png", "icons/icon.ico"]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc5NEVGOTk2MUMwQ0RGRTgKUldUbzN3d2NsdmxPZWNwUnBEeXBvUTdmUTdnR3FjUjZwNE1sSWF0cTYwVkwvR0tkYUd5NzVKT1oK",
+      "endpoints": ["https://leap.plexar.tech/latest.json"]
+    }
+  }
+}

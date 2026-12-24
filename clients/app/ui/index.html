@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Plexar Leap</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="main.js" defer></script>
+  </head>
+  <body>
+    <main id="bar">
+      <div id="line" data-tauri-drag-region>
+        <button id="mic" aria-label="Hold to talk" title="Hold to talk">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
+        </button>
+        <p id="status" role="status" data-tauri-drag-region></p>
+        <button id="halt" class="solid" hidden>Stop</button>
+        <button id="mode" role="switch" aria-checked="false" title="Listen all the time, or only while you hold the key">Always listen</button>
+        <button id="gear" aria-label="Settings" title="Settings" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
+        </button>
+        <button id="close" aria-label="Close Leap" title="Close Leap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </div>
+
+      <section id="consent" class="card" hidden>
+        <p>While a task runs, Leap sends pictures of your screen to <b id="who"></b> and uses your mouse and keyboard.</p>
+        <p class="small">Password managers are blacked out. Press Esc twice to stop at any time.</p>
+        <div class="row">
+          <button id="other">Choose another</button>
+          <button id="ok" class="solid">Agree</button>
+        </div>
+      </section>
+
+      <section id="guide" class="card" aria-labelledby="guide-title" hidden>
+        <h1 id="guide-title">How Leap works</h1>
+        <dl>
+          <dt>Talk</dt>
+          <dd>Hold right Ctrl, say what you want, let go. Or turn on Always listen: say &ldquo;Leap&rdquo; to start, talk as you like, and say &ldquo;Leap&rdquo; again to pause.</dd>
+          <dt>Try</dt>
+          <dd>&ldquo;Open Chrome&rdquo;, &ldquo;put it on the left&rdquo;, &ldquo;write a reply that I will be late&rdquo;.</dd>
+          <dt>Stop</dt>
+          <dd>Leap acts without asking. Press Esc twice, click Stop, or say &ldquo;stop&rdquo; with Always listen on.</dd>
+          <dt>Teach</dt>
+          <dd>For an unusual app, write its shortcuts in Settings, App notes. Leap reads them while that app is in front.</dd>
+          <dt>Mistakes</dt>
+          <dd>Say &ldquo;log error&rdquo; and what went wrong. Leap keeps the request and a picture of the screen, on this computer only.</dd>
+        </dl>
+        <div class="row">
+          <label class="check"><input id="hush" type="checkbox" /> Don&rsquo;t show this again</label>
+          <button id="next" class="solid">Got it</button>
+        </div>
+      </section>
+
+      <section id="settings" class="card" hidden>
+        <p id="setup" class="small">Choose who plans your tasks. If it needs a key, Leap checks the key before it keeps it.</p>
+        <fieldset id="planners"><legend class="small">Who plans</legend></fieldset>
+        <div id="keyrow" hidden>
+          <label class="small" for="key">API key, kept in Windows Credential Manager</label>
+          <div class="field"><input id="key" type="password" autocomplete="off" spellcheck="false" />
+            <button id="getkey">Get a key</button></div>
+        </div>
+        <p id="wrong" class="small bad" role="alert" hidden></p>
+        <div class="row">
+          <button id="back">Back</button>
+          <button id="save" class="solid">Save</button>
+        </div>
+        <p class="small links"><button id="how">How it works</button><button id="notes">App notes</button><button id="errors">Logged errors</button><span id="version"></span></p>
+      </section>
+
+    </main>
+  </body>
+</html>

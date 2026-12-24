@@ -1,0 +1,205 @@
+//! On the real desktop, by hand: `cargo test -p plexar-leap --test live -- --ignored --nocapture`.
+//! Scripted, so no screenshot leaves the computer. It uses Character Map.
+#![cfg(windows)]
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use leap_core::protocol::Mode;
+use plexar_leap::desktop::{Desktop, View, WinDesktop};
+use plexar_leap::engine::{Answer, Question, Ui};
+use plexar_leap::planner::{OnText, Planner};
+use plexar_leap::run::{Job, run};
+
+struct Script(u32);
+
+impl Planner for Script {
+    fn name(&self) -> String {
+        "script".into()
+    }
+    fn recipient(&self) -> Option<String> {
+        None
+    }
+    fn plan(&mut self, _: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
+        // Only what is about the test app: other windows are the user's.
+        for l in text
+            .lines()
+            .filter(|l| l.contains("charmap") || l.contains("Ran:") || l.contains("Failed:"))
+        {
+            println!("    sees: {l}");
+        }
+        let id = text
+            .lines()
+            .find(|l| l.contains(" charmap "))
+            .and_then(|l| l.split(' ').next())
+            .unwrap_or("W0")
+            .to_string();
+        let field = text
+            .lines()
+            .find(|l| l.contains(" field ") && l.contains("haracters to copy"))
+            .and_then(|l| l.split(' ').next())
+            .unwrap_or("#0")
+            .to_string();
+        self.0 += 1;
+        let reply = match self.0 {
+            1 => "open \"Character Map\"\n".into(),
+            2 => format!("window {id} left\nwindow {id} move 300 200\nwindow {id} display 2\n"),
+            // It is on another display now, and so is the screenshot.
+            3 => format!("window {id} display 1\n"),
+            4 => format!("press {field}\ntype \"leap\"\n"),
+            5 => format!("window {id} close\n"),
+            _ => "done \"finished\"\n".into(),
+        };
+        on_text(&reply);
+        Ok(())
+    }
+}
+
+struct Yes;
+
+impl Ui for Yes {
+    fn line(&mut self, text: String) {
+        println!("{text}");
+    }
+    fn ask(&mut self, q: &Question, _: &AtomicBool) -> Answer {
+        println!("  asked: {} ({})", q.what, q.why);
+        Answer::Yes
+    }
+}
+
+#[test]
+#[ignore = "uses the real desktop"]
+fn opens_moves_types_and_closes() {
+    leap_windows::win::init().unwrap();
+    let job = Job {
+        mode: Mode::Drive,
+        app: None,
+        fake: false,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = run(&job, &mut Script(0), Yes, "test", &stop, &mut |n| println!("{n}"));
+    assert_eq!(done, Ok("done: finished".into()));
+    assert!(
+        !WinDesktop::default()
+            .windows(View::default())
+            .iter()
+            .any(|w| w.app == "charmap")
+    );
+}
+
+/// Two windows of one process, as with Chrome: the other one being in front
+/// must not pass for success, and a minimized one must really come up.
+#[test]
+#[ignore = "uses the real desktop"]
+fn a_minimized_window_comes_to_the_front() {
+    use plexar_leap::desktop::Do;
+    leap_windows::win::init().unwrap();
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $a,$b='LeapTestA','LeapTestB' | % { \
+        $f=New-Object Windows.Forms.Form; $f.Text=$_; $f.Show(); $f }; $a.WindowState='Minimized'; \
+        $b.Activate(); [Windows.Forms.Application]::Run($b)";
+    let mut child = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .spawn()
+        .unwrap();
+    let mut d = WinDesktop::default();
+    let view = View {
+        display: 1,
+        region: None,
+    };
+    let mut found = |title: &str| {
+        (0..100).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            d.windows(view).into_iter().find(|w| w.title == title)
+        })
+    };
+    let (a, b) = (found("LeapTestA"), found("LeapTestB"));
+    let out = (|| {
+        let (a, b) = (a.ok_or("no A")?, b.ok_or("no B")?);
+        for what in [Do::Front, Do::Restore, Do::Maximize] {
+            d.window(&a.id, &Do::Minimize, view)?;
+            d.window(&b.id, &Do::Front, view)?;
+            d.window(&a.id, &what, view)?;
+            let first = d.windows(view).into_iter().next().ok_or("no windows")?;
+            println!("{what:?}: {} up {}", first.title == a.title, first.at.is_some());
+            if first.title != a.title || first.at.is_none() {
+                return Err(format!("{what:?} did not bring it to the front"));
+            }
+        }
+        Ok::<_, String>(())
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(out, Ok(()));
+}
+
+/// `LEAP_LIVE_WEB="Plexar-Studio,Next page,Previous page"`: an open app built on WebView2, a button to press and
+/// the one that undoes it. Reads and presses through UI Automation; the mouse and any model stay out of it.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn buttons_inside_a_web_view_can_be_pressed() {
+    use leap_core::backend::{Accessibility, AxAction};
+    use leap_core::privacy::element_table;
+    use leap_windows::win;
+
+    let Ok(what) = std::env::var("LEAP_LIVE_WEB") else {
+        return;
+    };
+    let what: Vec<&str> = what.split(',').collect();
+    win::init().unwrap();
+    let target = win::find_target(what[0]).unwrap();
+    let mut ax = win::ax::WinAx::new(false).unwrap();
+    let (region, frame) = ([0.0, 0.0, 7680.0, 4320.0], [7680, 4320]);
+    let table = |ax: &mut win::ax::WinAx| element_table(&ax.tree(target, region, frame).unwrap(), target, frame);
+    let (all, cut) = table(&mut ax);
+    println!("{} controls and texts, cut: {cut}", all.len());
+    if all.len() < 60 {
+        println!("{:?}", all.iter().map(|e| (&e.role, &e.title)).collect::<Vec<_>>());
+    }
+    for e in all.iter().filter(|e| e.state.is_some()) {
+        println!("  {} {:?} {:?}", e.role, e.title, e.state);
+    }
+    for name in &what[1..] {
+        let (all, _) = table(&mut ax);
+        let e = all
+            .iter()
+            .find(|e| e.title.as_deref() == Some(*name))
+            .expect(name)
+            .clone();
+        println!("#{} {name}, enabled {:?}", e.n.unwrap(), e.enabled);
+        println!("  {:?}", ax.act(target, &e, &AxAction::Press));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// `LEAP_LIVE_VAULT=FILE` with Plexar Vault on screen: no controls are read, and FILE, a picture of the Vault's own
+/// area, must be all black. Nothing leaves the computer.
+#[test]
+#[ignore = "uses the real desktop"]
+fn the_vault_stays_out() {
+    use leap_core::backend::{Accessibility, Capture};
+    use leap_core::privacy::CapturePlan;
+    use leap_windows::win;
+
+    let Ok(file) = std::env::var("LEAP_LIVE_VAULT") else {
+        return;
+    };
+    win::init().unwrap();
+    let vaults = win::probe::password_manager_windows();
+    let target = win::find_target("Plexar Vault").unwrap();
+    let mut ax = win::ax::WinAx::new(false).unwrap();
+    assert_eq!(ax.tree(target, [0.0, 0.0, 7680.0, 4320.0], [7680, 4320]).unwrap(), []);
+    let mut capture = win::capture::WinCapture::new(None).unwrap();
+    for (n, region) in vaults.iter().enumerate() {
+        println!("visible part {region:?}");
+        let plan = CapturePlan {
+            region: *region,
+            keep: None,
+            windows: None,
+            hide: Vec::new(),
+            hide_password_managers: true,
+        };
+        std::fs::write(format!("{file}{n}.jpg"), capture.grab(1, &plan).unwrap().jpeg).unwrap();
+    }
+    assert!(!vaults.is_empty(), "the Vault is not on screen");
+}

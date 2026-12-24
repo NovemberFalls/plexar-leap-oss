@@ -1,0 +1,396 @@
+//! The engine and the unchanged client together, on the fake desktop.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use leap_core::backend::AxAction;
+use leap_core::fakes::{self, FakeHandles};
+use leap_core::privacy::{AxNode, CaptureScope};
+use leap_core::protocol::Mode;
+use leap_core::runner::FAKE_TARGET;
+use leap_core::transport::mem_pair;
+use leap_core::{Client, ClientConfig};
+use plexar_leap::desktop::{Desktop, Do, View, Win};
+use plexar_leap::engine::{Answer, Engine, Question, Shared, Ui};
+use plexar_leap::planner::{OnText, Planner};
+use plexar_leap::quick::{self, First};
+
+struct Script {
+    turns: Vec<&'static str>,
+    prompts: Sender<String>,
+}
+
+impl Planner for Script {
+    fn name(&self) -> String {
+        "script".into()
+    }
+    fn recipient(&self) -> Option<String> {
+        None
+    }
+    fn plan(&mut self, jpeg: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
+        assert!(!jpeg.is_empty());
+        let _ = self.prompts.send(text.into());
+        let reply = if self.turns.is_empty() {
+            "wait 1\n"
+        } else {
+            self.turns.remove(0)
+        };
+        // In small pieces, as models stream.
+        for piece in reply.as_bytes().chunks(3) {
+            if !on_text(std::str::from_utf8(piece).unwrap()) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Say(Answer, Sender<String>);
+
+impl Ui for Say {
+    fn line(&mut self, _: String) {}
+    fn ask(&mut self, q: &Question, _: &AtomicBool) -> Answer {
+        let _ = self.1.send(q.what.clone());
+        self.0
+    }
+}
+
+struct Ran {
+    outcome: Result<String, String>,
+    desk: FakeHandles,
+    prompts: Vec<String>,
+    asked: Vec<String>,
+}
+
+fn node(role: &str, title: &str, x: i64) -> AxNode {
+    AxNode {
+        owner: Some(FAKE_TARGET),
+        role: role.into(),
+        enabled: true,
+        title: Some(title.into()),
+        rect: [x, 200, 80, 20].map(|v| v as _),
+        ..Default::default()
+    }
+}
+
+fn run(mode: Mode, turns: &[&'static str], answer: Answer) -> Ran {
+    run_on(mode, turns, answer, None)
+}
+
+fn run_on(mode: Mode, turns: &[&'static str], answer: Answer, desktop: Option<Box<dyn Desktop>>) -> Ran {
+    let tree = vec![
+        node("button", "Send", 200),
+        node("button", "Bold", 300),
+        node("field", "Message", 400),
+    ];
+    run_with(mode, turns, answer, desktop, tree)
+}
+
+fn run_with(
+    mode: Mode,
+    turns: &[&'static str],
+    answer: Answer,
+    desktop: Option<Box<dyn Desktop>>,
+    tree: Vec<AxNode>,
+) -> Ran {
+    let (backends, desk) = fakes::backends(Some(FAKE_TARGET));
+    *desk.tree.borrow_mut() = tree;
+    let mut cfg = ClientConfig::new("test");
+    cfg.platform = Some("windows".into());
+    cfg.mode = mode;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: FAKE_TARGET,
+        name: "app".into(),
+    };
+    let (a, b) = mem_pair();
+    let shared = Shared::default();
+    let (prompt_tx, prompts) = channel();
+    let (ask_tx, asked) = channel();
+    let (out_tx, out): (_, Receiver<Result<String, String>>) = channel();
+    let mut script = Script {
+        turns: turns.to_vec(),
+        prompts: prompt_tx,
+    };
+    let engine_shared = shared.clone();
+    let engine = std::thread::spawn(move || {
+        let mut e = Engine::new(b, Say(answer, ask_tx), engine_shared, mode, true, desktop);
+        e.accept().unwrap();
+        // A first turn "said: ..." is a request that may need no planner.
+        let said = script.turns.first().and_then(|t| t.strip_prefix("said: "));
+        let quick = said.and_then(quick::parse);
+        if said.is_some() {
+            script.turns.remove(0);
+        }
+        let _ = out_tx.send(e.run(&mut First::new(quick, &mut script), "do it"));
+    });
+    let mut c = Client::new(cfg, a, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    let outcome = loop {
+        if c.pump(Duration::from_millis(2)).is_err() {
+            break out.recv().unwrap(); // the engine ended after it said why
+        }
+        if shared.want_frame.swap(false, Ordering::Relaxed) {
+            c.capture_once().unwrap();
+        }
+        if let Ok(o) = out.try_recv() {
+            break o;
+        }
+    };
+    engine.join().unwrap();
+    Ran {
+        outcome,
+        desk,
+        prompts: prompts.try_iter().collect(),
+        asked: asked.try_iter().collect(),
+    }
+}
+
+#[test]
+fn background_acts_on_controls_and_finishes() {
+    let r = run(
+        Mode::Background,
+        &["press #2\ntype #3 \"hi there\"\n", "done \"typed it\""],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: typed it".into()));
+    assert!(r.asked.is_empty(), "{:?}", r.asked);
+    let acted = r.desk.acted.borrow();
+    assert_eq!(acted[0], ("Bold".into(), AxAction::Press));
+    assert_eq!(acted[1], ("Message".into(), AxAction::Insert("hi there".into())));
+    assert!(r.prompts[0].contains("#3 field \"Message\""), "{}", r.prompts[0]);
+    assert!(r.prompts[1].contains("[typed 8 chars]"), "{}", r.prompts[1]);
+}
+
+#[test]
+fn a_no_ends_the_task_and_nothing_is_sent() {
+    let r = run(Mode::Background, &["press #1\npress #2\n"], Answer::No);
+    assert!(r.outcome.unwrap_err().contains("did not allow"));
+    assert_eq!(r.asked.len(), 1);
+    assert!(r.desk.acted.borrow().is_empty());
+}
+
+#[test]
+fn a_yes_runs_the_line() {
+    let r = run(Mode::Background, &["press #1\n", "done \"sent\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: sent".into()));
+    assert_eq!(r.desk.acted.borrow()[0].0, "Send");
+}
+
+#[test]
+fn posted_text_in_background_is_turned_into_a_field_line() {
+    let r = run(
+        Mode::Background,
+        &["type \"lost\"\ndone \"typed\"\n", "press #2\ndone \"ok\"\n"],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: ok".into()), "the first done must not count");
+    assert!(r.desk.posted.borrow().is_empty());
+    assert!(r.prompts[1].contains("use type #N"));
+}
+
+#[test]
+fn done_after_a_failed_line_does_not_count() {
+    let r = run(
+        Mode::Background,
+        &["press #3\ndone \"pressed\"\n", "done \"gave up\"\n"],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: gave up".into()));
+    assert!(r.prompts[1].contains("Failed: press #3"), "{}", r.prompts[1]);
+}
+
+#[test]
+fn dry_run_touches_nothing_and_ends_after_one_plan() {
+    let r = run(Mode::DryRun, &["press #1\nclick 10 10\n"], Answer::No);
+    assert!(r.outcome.unwrap().contains("nothing touched"));
+    assert!(r.asked.is_empty());
+    assert!(r.desk.acted.borrow().is_empty() && r.desk.posted.borrow().is_empty());
+}
+
+#[test]
+fn stops_when_nothing_changes() {
+    let r = run(Mode::Background, &[], Answer::No);
+    assert!(r.outcome.unwrap_err().starts_with("stuck"));
+}
+
+/// Two windows; W2 is on another display. Leap covers the right tenth.
+struct Desk(Arc<Mutex<Vec<String>>>);
+
+impl Desktop for Desk {
+    fn windows(&mut self, _: View) -> Vec<Win> {
+        let win = |id: &str, display| Win {
+            id: id.into(),
+            app: "notes".into(),
+            title: "Notes".into(),
+            display,
+            at: Some([0.0, 0.0, 0.5, 0.5]),
+        };
+        vec![win("W1", 1), win("W2", 2)]
+    }
+    fn open(&mut self, name: &str) -> Result<String, String> {
+        self.0.lock().unwrap().push(format!("open {name}"));
+        Ok("open as W3".into())
+    }
+    fn window(&mut self, id: &str, what: &Do, _: View) -> Result<String, String> {
+        self.0.lock().unwrap().push(format!("{id} {what:?}"));
+        Ok("there".into())
+    }
+    fn is_leap(&self, _: View, x: f64, _: f64) -> bool {
+        x > 0.9
+    }
+    fn point(&mut self, _: View, x: f64, _: f64) {
+        self.0.lock().unwrap().push(format!("point {x:.2}"));
+    }
+    fn remember_front(&mut self) {}
+    fn refocus(&mut self) -> Result<(), String> {
+        self.0.lock().unwrap().push("refocus".into());
+        Ok(())
+    }
+}
+
+fn desk(turns: &[&'static str], answer: Answer) -> (Ran, Vec<String>) {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let r = run_on(Mode::Drive, turns, answer, Some(Box::new(Desk(did.clone()))));
+    let did = did.lock().unwrap().clone();
+    (r, did)
+}
+
+#[test]
+fn windows_are_moved_and_apps_opened_without_asking() {
+    let (r, did) = desk(
+        &[
+            "window W1 left\nwindow W2 display 1\nopen \"Paint\"\ndone \"too soon\"",
+            "done \"arranged\"",
+        ],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: arranged".into()));
+    assert!(r.asked.is_empty());
+    let want = [
+        "refocus",
+        "W1 Fill([0.0, 0.0, 0.5, 1.0])",
+        "W2 Display(1)",
+        "open Paint",
+    ];
+    assert_eq!(did, want);
+    assert!(
+        r.prompts[0].contains("W2 notes \"Notes\" on display 2"),
+        "{}",
+        r.prompts[0]
+    );
+}
+
+#[test]
+fn nothing_is_clicked_from_an_old_screenshot_after_a_move() {
+    let (r, _) = desk(&["window W1 left\npress #2\n", "done \"ok\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    assert!(r.desk.acted.borrow().is_empty());
+    assert!(r.prompts[1].contains("look at the new screenshot"));
+}
+
+#[test]
+fn closing_a_window_asks_and_no_keeps_it_open() {
+    let (r, did) = desk(&["window W1 close\n"], Answer::No);
+    assert!(r.outcome.is_err());
+    assert_eq!(r.asked, ["window W1 close"]);
+    assert_eq!(did, ["refocus"]);
+}
+
+#[test]
+fn leaps_own_window_is_never_clicked() {
+    let (r, _) = desk(&["click 1270 400\n", "say \"cannot\"\ndone \"ok\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    assert!(r.desk.posted.borrow().is_empty());
+    assert!(r.prompts[1].contains("Leap's own window"));
+}
+
+#[test]
+fn done_without_doing_anything_is_questioned_once() {
+    let r = run(
+        Mode::Background,
+        &["done \"Chrome is in front\"\n", "done \"it was already\"\n"],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: it was already".into()));
+    assert!(r.prompts[1].contains("Nothing has been done yet"), "{}", r.prompts[1]);
+}
+
+#[test]
+fn an_unclear_request_ends_at_once_and_nothing_is_done() {
+    let (r, did) = desk(&["done \"unclear: which window?\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: unclear: which window?".into()));
+    assert_eq!(did, ["refocus"]);
+}
+
+#[test]
+fn the_pointer_goes_there_before_a_control_is_pressed() {
+    let (r, did) = desk(&["press #2\n", "done \"ok\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    assert!(did.contains(&"point 0.27".to_string()), "{did:?}");
+}
+
+#[test]
+fn text_the_client_holds_back_is_typed_after_a_yes() {
+    for (answer, typed) in [(Answer::Yes, true), (Answer::No, false)] {
+        let mut secret = node("password", "", 200);
+        (secret.secure, secret.focused) = (true, true);
+        let r = run_with(
+            Mode::Drive,
+            &["type \"hello\"\ndone \"typed\"\n"],
+            answer,
+            None,
+            vec![secret],
+        );
+        assert_eq!(r.asked, ["type \"hello\""]);
+        assert_eq!(r.outcome.is_ok(), typed, "{:?}", r.outcome);
+        assert_eq!(!r.desk.posted.borrow().is_empty(), typed);
+    }
+}
+
+#[test]
+fn a_short_command_needs_no_planner() {
+    for (said, want) in [
+        ("said: Open Paint.", "open paint"),
+        ("said: Put it on the left", "W1 Fill([0.0, 0.0, 0.5, 1.0])"),
+    ] {
+        let (r, did) = desk(&[said], Answer::Yes);
+        assert_eq!(r.outcome, Ok("done: OK".into()));
+        assert!(r.prompts.is_empty());
+        assert_eq!(did, ["refocus", want]);
+    }
+    let (r, _) = desk(
+        &["said: Switch to Excel", "done \"unclear: Excel is not open\"\n"],
+        Answer::Yes,
+    );
+    assert_eq!(r.outcome, Ok("done: unclear: Excel is not open".into()));
+}
+
+#[test]
+fn a_drawing_goes_out_as_held_strokes() {
+    let (r, did) = desk(&["stroke 100 100 300 100 300 300\ndone \"drawn\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: drawn".into()));
+    assert!(did.contains(&"point 0.08".to_string()), "{did:?}");
+    let (r, _) = desk(&["stroke 100 100 1270 100\n", "done \"ok\"\n"], Answer::Yes);
+    assert!(r.prompts[1].contains("Leap's own window"));
+}
+
+#[test]
+fn the_same_click_again_and_again_ends_the_task() {
+    let turns = ["press #2\npress #2\npress #2\npress #2\npress #2\n"; 12];
+    let (r, _) = desk(&turns, Answer::Yes);
+    assert!(r.outcome.unwrap_err().starts_with("stuck: "));
+    assert!(r.prompts.iter().any(|p| p.contains("another way")));
+    assert_eq!(r.prompts.len(), 3);
+}
+
+#[test]
+fn the_planner_reads_the_state_of_a_control() {
+    let mut bold = node("button", "Bold", 300);
+    bold.state = Some("on".into());
+    let r = run_with(Mode::Drive, &["done \"seen\"\n"], Answer::Yes, None, vec![bold]);
+    assert!(r.prompts[0].contains("\"Bold\" on at"), "{}", r.prompts[0]);
+}

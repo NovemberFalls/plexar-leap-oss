@@ -1,0 +1,29 @@
+[package]
+name = "plexar-leap-app"
+description = "Plexar Leap"
+version = "0.8.1"
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "plexar-leap"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+plexar-leap = { path = "../leap" }
+leap-core.workspace = true
+leap-windows = { path = "../windows" }
+serde_json.workspace = true
+base64 = "=0.23.1"
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+
+[features]
+# `tauri build` turns this on: the page comes from inside the program.
+custom-protocol = ["tauri/custom-protocol"]
