@@ -11,7 +11,7 @@ use leap_core::media;
 use leap_core::privacy::SECURE_FIELD;
 use leap_core::protocol::{Commands, ElementRef, Mode, SessionCreated, WireCommand, encode, ev};
 use leap_core::transport::{Incoming, MemTransport, Transport};
-use leap_lines::{Command, Elements, LineParser, Parsed};
+use leap_lines::{Command, Elements, LineParser, Parsed, parse_line};
 use leap_protocol::brain::{AxElement, ClientEvent, Incoming as FromClient};
 use serde::Serialize;
 use serde_json::Value;
@@ -20,7 +20,7 @@ use crate::board;
 use crate::canvas;
 use crate::desktop::{self, Desktop, Do, View};
 use crate::floor::{self, Floor, Verdict};
-use crate::lines::commands;
+use crate::lines::{commands, pieces};
 use crate::notes;
 use crate::planner::Planner;
 
@@ -36,6 +36,8 @@ const FRAME_WAIT: Duration = Duration::from_secs(5);
 const SLOW_FRAME: Duration = Duration::from_secs(20);
 /// How long the screen may keep moving before the planner looks anyway.
 const SETTLE: Duration = Duration::from_millis(700);
+/// Text of this many characters is pasted where that is safe.
+const PASTE: usize = 150;
 const LINE_WAIT: Duration = Duration::from_secs(40);
 
 /// Flags shared with the client loop.
@@ -526,12 +528,63 @@ impl<U: Ui> Engine<U> {
             }
             Some(Err(_)) => {}
             None => {
-                for p in parser.feed(line) {
-                    self.parsed(p, log)?;
+                let lines = pieces(line.into());
+                if self.paste(t, &lines, log)? {
+                    return Ok(());
+                }
+                for l in lines {
+                    for p in parser.feed(&l) {
+                        self.parsed(p, log)?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Paste a long `type` line, whole: Word drops a space between two pastes.
+    /// False: type it.
+    fn paste(&mut self, line: &str, pieces: &[String], log: &mut TurnLog) -> Result<bool, String> {
+        let long = line.starts_with("type \"") && line.chars().count() >= PASTE;
+        if !long || self.mode != Mode::Drive || log.moved || self.over(log) || self.desktop.is_none() {
+            return Ok(false);
+        }
+        let mut text = String::new();
+        let mut question = None;
+        for piece in pieces {
+            let Some(Parsed::Command(c)) = parse_line(piece.trim_end(), None, None, 0, None, true) else {
+                return Ok(false);
+            };
+            match self.floor.check(&c, &self.look.elements) {
+                Verdict::Deny(_) => return Ok(false), // refused, with the reason, when it is typed
+                Verdict::Ask { why, .. } => question = question.or(Some(why)),
+                Verdict::Allow => {}
+            }
+            text.push_str(c.args.get("text").and_then(Value::as_str).unwrap_or_default());
+        }
+        if let Some(why) = question
+            && !self.allowed(line, &why, false, log)?
+        {
+            return Ok(true);
+        }
+        let done = match self.desktop.as_mut().map(|d| d.paste(&text)) {
+            None | Some(Ok(false)) => return Ok(false),
+            Some(done) => done,
+        };
+        log.ran += 1;
+        let shown = shown(line);
+        match done {
+            Ok(_) => {
+                self.ui.line(format!("  ok      {shown}"));
+                log.notes.push(format!("Ran: {shown}"));
+            }
+            Err(e) => {
+                self.ui.line(format!("  failed  {shown} ({e})"));
+                log.notes.push(format!("Failed: {shown} ({e})"));
+                log.skip = true;
+            }
+        }
+        Ok(true)
     }
 
     /// `read`: the text goes to the planner with the next screenshot.

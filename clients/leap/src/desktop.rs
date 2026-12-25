@@ -43,6 +43,8 @@ pub trait Desktop: Send {
     fn window(&mut self, id: &str, what: &Do, view: View) -> Result<String, String>;
     /// All the text of the page or document in front.
     fn read(&mut self) -> Result<String, String>;
+    /// Paste text into the document in front. Ok(false): type it instead.
+    fn paste(&mut self, text: &str) -> Result<bool, String>;
     /// The point (fractions of the screenshot) is on Leap's own window.
     fn is_leap(&self, view: View, x: f64, y: f64) -> bool;
     /// Glide the pointer to a point (fractions of the screenshot), so the user
@@ -615,6 +617,14 @@ mod win {
                 return Err("no window to read is in front".into());
             }
             document_text(front, READ_CHARS)
+        }
+
+        fn paste(&mut self, text: &str) -> Result<bool, String> {
+            let front = foreground().0 as isize;
+            match self.list().iter().find(|w| w.0 == front) {
+                Some((_, pid, _)) => crate::paste::paste(front, &app_name(*pid), text),
+                None => Ok(false),
+            }
         }
 
         fn is_leap(&self, view: View, x: f64, y: f64) -> bool {

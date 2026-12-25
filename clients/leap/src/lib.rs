@@ -13,6 +13,8 @@ pub mod floor;
 pub mod keys;
 pub mod lines;
 pub mod notes;
+#[cfg(windows)]
+mod paste;
 pub mod planner;
 pub mod quick;
 pub mod run;

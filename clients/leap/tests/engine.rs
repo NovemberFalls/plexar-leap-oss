@@ -243,6 +243,14 @@ impl Desktop for Desk {
         self.0.lock().unwrap().push("read".into());
         Ok("Oil fell.".into())
     }
+    fn paste(&mut self, text: &str) -> Result<bool, String> {
+        self.0.lock().unwrap().push(format!("paste {}", text.len()));
+        match text.chars().next() {
+            Some('t') => Ok(false),
+            Some('f') => Err("not there".into()),
+            _ => Ok(true),
+        }
+    }
     fn is_leap(&self, _: View, x: f64, _: f64) -> bool {
         x > 0.9
     }
@@ -374,6 +382,24 @@ fn the_text_of_a_page_comes_with_the_next_turn_and_never_from_another_window() {
     assert_eq!(did, ["refocus", "read"]);
     let (r, did) = desk(&["window W2 front\nread\n", "done \"ok\"\n"], Answer::Yes);
     assert!(r.prompts[1].contains("Not run: read") && !did.contains(&"read".to_string()));
+}
+
+#[test]
+fn long_text_is_pasted_and_typed_only_where_pasting_is_not_safe() {
+    let line = |c: &str| -> &'static str { format!("type \"{}\"\n", c.repeat(200)).leak() };
+    let typed = |r: &Ran| r.desk.posted.borrow().len();
+    let (r, did) = desk(&[line("p"), "done \"ok\"\n"], Answer::Yes);
+    assert!(did.contains(&"paste 200".to_string()) && typed(&r) == 0);
+    let (r, _) = desk(&[line("t"), "done \"ok\"\n"], Answer::Yes);
+    assert!(typed(&r) > 0);
+    let (r, _) = desk(&[line("f"), "done \"ok\"\n"], Answer::Yes);
+    assert!(
+        typed(&r) == 0 && r.prompts[1].contains("Failed: type"),
+        "{}",
+        r.prompts[1]
+    );
+    let (_, did) = desk(&["type \"short\"\n", "done \"ok\"\n"], Answer::Yes);
+    assert!(!did.iter().any(|d| d.starts_with("paste")));
 }
 
 #[test]

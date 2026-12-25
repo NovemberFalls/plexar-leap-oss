@@ -99,6 +99,7 @@ sign-in. The CLIs run without tools: they can only write text.
   on; password manager windows and Leap itself are black in every picture, and password fields are never read.
 - For a question about a page or document, Leap also sends its text (up to 20,000 characters), including what is scrolled
   out of sight.
+- Longer text goes into Word, PowerPoint, Notepad, WordPad and OneNote through the clipboard. What was on it is put back.
 - The app acts without asking, also when it closes windows, deletes, sends or pays. Stop it with the Stop button or Esc
   twice. The planner is told to send, delete, buy or submit only what you asked for; that is an instruction to a model,
   not a lock. Dangerous shell text is always refused.

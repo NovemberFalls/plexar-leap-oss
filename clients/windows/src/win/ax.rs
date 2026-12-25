@@ -32,6 +32,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::Accessibility::{
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+};
 use windows::core::BSTR;
 
 use super::probe;
@@ -215,6 +218,31 @@ impl WinAx {
                     .is_ok_and(|a| !a.is_empty()),
             }
         }
+    }
+}
+
+/// Up to `n` characters just before the text cursor of an app. Not the whole
+/// document: after an edit Word needs seconds to list that.
+pub fn text_before_caret(pid: u32, n: i32) -> Option<String> {
+    // SAFETY: as in `document_text`.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let e = uia.GetFocusedElement().ok()?;
+        if e.CurrentProcessId().ok()? as u32 != pid || e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
+            return None;
+        }
+        let p = e
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let caret = p.GetSelection().ok()?.GetElement(0).ok()?;
+        caret
+            .MoveEndpointByRange(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End)
+            .ok()?;
+        caret
+            .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -n)
+            .ok()?;
+        Some(caret.GetText(-1).ok()?.to_string())
     }
 }
 

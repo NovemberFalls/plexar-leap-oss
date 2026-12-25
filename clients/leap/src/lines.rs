@@ -9,11 +9,11 @@ const PIECE: usize = 1000;
 pub fn commands(held: &mut String, line: String) -> Vec<String> {
     // The parser runs a line when it sees the end of it.
     let whole = |l: String| format!("{}\n", l.trim_end());
-    (join(held, line).into_iter().flat_map(pieces)).map(whole).collect()
+    join(held, line).into_iter().map(whole).collect()
 }
 
 /// A long `type` line as several, which together type the same.
-fn pieces(line: String) -> Vec<String> {
+pub fn pieces(line: String) -> Vec<String> {
     let whole = line.trim();
     let parts = whole
         .find('"')
@@ -30,12 +30,12 @@ fn pieces(line: String) -> Vec<String> {
         escaped = c == '\\' && !escaped;
         // Between words when there are any, and never inside `\n`.
         if !escaped && (size >= PIECE || (size >= PIECE - 100 && c == ' ')) {
-            out.push(format!("{head}{}\"", std::mem::take(&mut piece)));
+            out.push(format!("{head}{}\"\n", std::mem::take(&mut piece)));
             size = 0;
         }
     }
     if !piece.is_empty() {
-        out.push(format!("{head}{piece}\""));
+        out.push(format!("{head}{piece}\"\n"));
     }
     out
 }
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn long_text_is_typed_in_pieces_and_nothing_is_lost() {
         for text in ["word \\n".repeat(400), "\\n".repeat(1500), "\u{e9}".repeat(2500)] {
-            let out = commands(&mut String::new(), format!("type #3 \"{text}\"\n"));
+            let out = pieces(format!("type #3 \"{text}\"\n"));
             assert!(out.len() > 2 && out.iter().all(|l| l.chars().count() <= PIECE + 12));
             let typed: String = (out.iter())
                 .map(|l| l.strip_prefix("type #3 \"").unwrap().strip_suffix("\"\n").unwrap())
