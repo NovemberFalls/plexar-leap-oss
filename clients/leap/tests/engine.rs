@@ -239,6 +239,10 @@ impl Desktop for Desk {
         self.0.lock().unwrap().push(format!("{id} {what:?}"));
         Ok("there".into())
     }
+    fn read(&mut self) -> Result<String, String> {
+        self.0.lock().unwrap().push("read".into());
+        Ok("Oil fell.".into())
+    }
     fn is_leap(&self, _: View, x: f64, _: f64) -> bool {
         x > 0.9
     }
@@ -317,6 +321,59 @@ fn done_without_doing_anything_is_questioned_once() {
     );
     assert_eq!(r.outcome, Ok("done: it was already".into()));
     assert!(r.prompts[1].contains("Nothing has been done yet"), "{}", r.prompts[1]);
+}
+
+#[test]
+fn an_answer_counts_as_the_work_and_the_planner_knows_it_was_given() {
+    let r = run(
+        Mode::Background,
+        &["say \"Oil fell.\\nTech rose.\"\ndone \"answered\"\n"],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: answered".into()));
+    let r = run(
+        Mode::Background,
+        &["say \"Oil fell\"\n", "done \"answered\"\n"],
+        Answer::No,
+    );
+    assert_eq!(r.outcome, Ok("done: answered".into()));
+    assert!(
+        r.prompts[1].contains("got your answer: \"Oil fell\""),
+        "{}",
+        r.prompts[1]
+    );
+}
+
+#[test]
+fn text_with_real_line_breaks_is_typed_whole() {
+    let r = run(
+        Mode::Drive,
+        &["type \"\nOil fell.\nTech \"rose\".\"\n", "done \"ok\"\n"],
+        Answer::Yes,
+    );
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    assert!(r.prompts[1].contains("Ran: type [typed "), "{}", r.prompts[1]);
+}
+
+#[test]
+fn long_text_is_typed_line_by_line() {
+    let long: &'static str = format!("type \"{}\"\n", "word ".repeat(500)).leak();
+    let r = run(Mode::Drive, &[long, "done \"ok\"\n"], Answer::Yes);
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    assert_eq!(r.prompts[1].matches("Ran: type [typed ").count(), 3, "{}", r.prompts[1]);
+}
+
+#[test]
+fn the_text_of_a_page_comes_with_the_next_turn_and_never_from_another_window() {
+    let (r, did) = desk(
+        &["read\npress #2\n", "say \"Oil fell.\"\ndone \"answered\"\n"],
+        Answer::Yes,
+    );
+    assert_eq!(r.outcome, Ok("done: answered".into()));
+    assert!(r.prompts[1].contains("<<<\nOil fell.\n>>>"), "{}", r.prompts[1]);
+    assert_eq!(did, ["refocus", "read"]);
+    let (r, did) = desk(&["window W2 front\nread\n", "done \"ok\"\n"], Answer::Yes);
+    assert!(r.prompts[1].contains("Not run: read") && !did.contains(&"read".to_string()));
 }
 
 #[test]

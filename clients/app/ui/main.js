@@ -33,8 +33,17 @@ function working(on) {
 function card(name) {
   name ??= now.agreed ? null : "consent";
   for (const id of ["guide", "settings", "consent"]) show(id, id === name);
+  show("answer", false);
   $("gear").ariaExpanded = String(name === "settings");
   invoke("reading", { on: !!name });
+}
+
+function answer(text) {
+  const before = $("answer").hidden ? "" : `${$("said").textContent}\n\n`;
+  card(null);
+  $("said").textContent = before + text;
+  show("answer");
+  invoke("reading", { on: true });
 }
 
 function settings(open) {
@@ -93,6 +102,7 @@ $("close").onclick = () => {
   invoke("quit");
 };
 
+$("read").onclick = () => card(null);
 $("how").onclick = guide;
 $("notes").onclick = () => invoke("show_notes").catch(fail);
 $("errors").onclick = () => invoke("show_errors").catch(fail);
@@ -166,12 +176,15 @@ listen("begin", ({ payload }) => {
 
 listen("line", ({ payload }) => {
   if (payload.startsWith("(")) return; // timings
+  if (payload.startsWith("Leap: ")) return answer(payload.slice(6));
   if (payload.startsWith("ok")) steps += 1;
   say(payload.replace(/^(ok|failed|refused:)\s+/, (_, w) => (w === "ok" ? `Step ${steps}: ` : "Did not work: ")));
 });
 listen("done", ({ payload }) => {
   working(payload.more);
   say(payload.text, !payload.ok && !payload.text.startsWith("stopped"));
+  // Some planners put their whole answer in done.
+  if ($("status").scrollWidth > $("status").clientWidth) answer(payload.text);
 });
 
 new ResizeObserver(() => invoke("fit", { height: $("bar").offsetHeight })).observe($("bar"));

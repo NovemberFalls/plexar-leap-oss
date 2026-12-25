@@ -19,16 +19,18 @@ use std::time::Duration;
 use leap_core::backend::{Accessibility, AxAction};
 use leap_core::privacy::{AxNode, TargetBinding, is_password_manager};
 use leap_core::protocol::AxElement;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -214,6 +216,52 @@ impl WinAx {
             }
         }
     }
+}
+
+/// All the text of the page or document in a window, also what is scrolled out
+/// of sight, up to `max` characters. The clipboard and the selection stay as they are.
+pub fn document_text(hwnd: isize, max: i32) -> Result<String, String> {
+    let h = probe::hwnd(hwnd);
+    let exe = probe::image_path(probe::owner_of(h).0).unwrap_or_default();
+    if is_password_manager(&exe, &probe::title(hwnd)) {
+        return Err("a password manager is never read".into());
+    }
+    // SAFETY: COM is started for this thread first; reads on elements of this thread's UIA client.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+        let documents = uia
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0))
+            .map_err(err("condition"))?;
+        for wait in 0..PAGE_WAITS {
+            if wait > 0 {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let found = uia
+                .ElementFromHandle(h)
+                .and_then(|root| root.FindAll(TreeScope_Subtree, &documents))
+                .map_err(err("documents"))?;
+            let text = (0..found.Length().unwrap_or(0))
+                .filter_map(|i| {
+                    let e = found.GetElement(i).ok()?;
+                    if e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
+                        return None;
+                    }
+                    let p = e
+                        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        .ok()?;
+                    Some(p.DocumentRange().ok()?.GetText(max).ok()?.to_string())
+                })
+                // A page can hold small documents, such as an advertisement.
+                .max_by_key(String::len)
+                .unwrap_or_default();
+            if !text.trim().is_empty() {
+                return Ok(text);
+            }
+        }
+    }
+    Err("this window gives no text".into())
 }
 
 /// Count the web view inside the target's window as the target's.

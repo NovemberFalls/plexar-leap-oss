@@ -41,6 +41,8 @@ pub trait Desktop: Send {
     /// Start an installed app and wait for its window. Ok: what happened.
     fn open(&mut self, name: &str) -> Result<String, String>;
     fn window(&mut self, id: &str, what: &Do, view: View) -> Result<String, String>;
+    /// All the text of the page or document in front.
+    fn read(&mut self) -> Result<String, String>;
     /// The point (fractions of the screenshot) is on Leap's own window.
     fn is_leap(&self, view: View, x: f64, y: f64) -> bool;
     /// Glide the pointer to a point (fractions of the screenshot), so the user
@@ -171,7 +173,7 @@ mod win {
 
     use leap_core::privacy::TargetBinding;
     use leap_core::safety::EVENT_TAG;
-    use leap_windows::win::{capture::display_rects, probe};
+    use leap_windows::win::{ax::document_text, capture::display_rects, probe};
     use leap_windows::winlist;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
@@ -198,6 +200,9 @@ mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
+
+    /// About 5000 tokens.
+    const READ_CHARS: i32 = 20_000;
 
     use super::{Desktop, Do, View, Win, best_match, close_matches};
 
@@ -602,6 +607,14 @@ mod win {
             } else {
                 format!("{id} is there now, on display {}", display_of(got))
             })
+        }
+
+        fn read(&mut self) -> Result<String, String> {
+            let front = foreground().0 as isize;
+            if !self.list().iter().any(|w| w.0 == front) {
+                return Err("no window to read is in front".into());
+            }
+            document_text(front, READ_CHARS)
         }
 
         fn is_leap(&self, view: View, x: f64, y: f64) -> bool {

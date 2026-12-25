@@ -11,6 +11,7 @@ pub mod engine;
 pub mod errors;
 pub mod floor;
 pub mod keys;
+pub mod lines;
 pub mod notes;
 pub mod planner;
 pub mod quick;

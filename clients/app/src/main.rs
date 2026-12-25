@@ -556,7 +556,16 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
             leap.stop(); // Esc or the user's own mouse: what waits is dropped too
         }
         lock(&leap.last).end.clone_from(&text);
-        recent.push_back((said, text.clone()));
+        // "Write that in Notepad" is about the answer, not about how the task ended.
+        let answers: Vec<String> = (lock(&leap.last).shown.iter())
+            .filter_map(|l| Some(l.strip_prefix("Leap: ")?.to_string()))
+            .collect();
+        let ended = if answers.is_empty() {
+            text.clone()
+        } else {
+            format!("you answered {:?}", answers.join("\n"))
+        };
+        recent.push_back((said, ended));
         if recent.len() > 6 {
             recent.pop_front();
         }
