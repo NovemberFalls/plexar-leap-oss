@@ -10,6 +10,7 @@ pub mod codex;
 pub mod desktop;
 pub mod engine;
 pub mod errors;
+pub mod fence;
 pub mod floor;
 pub mod keys;
 pub mod lines;

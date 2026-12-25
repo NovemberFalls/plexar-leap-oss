@@ -98,6 +98,13 @@ impl Api {
         Self::new(Kind::Plexar, &base, key, model)
     }
 
+    /// Server, key and model of Plexar, for an agent that uses the same.
+    pub fn plexar_login() -> Result<[String; 3], String> {
+        let mut api = Self::plexar("")?;
+        api.check()?;
+        Ok([api.base, api.key, api.model])
+    }
+
     pub fn openai(model: &str) -> Result<Api, String> {
         Self::new(
             Kind::OpenAi,

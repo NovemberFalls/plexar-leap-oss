@@ -19,7 +19,7 @@ function say(text, bad = false) {
 const idle = () => {
   $("mic").classList.toggle("awake", now.always && now.awake);
   if (!now.agreed) say("");
-  else if (coding) say("Codex is still working");
+  else if (coding) say(`${coding} is still working`);
   else if (!now.always) say("Hold right Ctrl and speak");
   else say(now.awake ? "I\u2019m listening. Say \u201cLeap\u201d to pause" : "Say \u201cLeap\u201d to start talking");
 };
@@ -34,7 +34,7 @@ function working(on) {
 
 function card(name) {
   name ??= now.agreed ? null : "consent";
-  for (const id of ["guide", "settings", "consent"]) show(id, id === name);
+  for (const id of ["guide", "settings", "consent", "offer"]) show(id, id === name);
   show("answer", false);
   $("gear").ariaExpanded = String(name === "settings");
   invoke("reading", { on: !!name });
@@ -65,7 +65,22 @@ function settings(open) {
     label.append(radio, p.name, pays);
     list.append(label);
   }
+  const maker = $("maker");
+  maker.replaceChildren(new Option(now.makers.length ? `Automatic: ${now.makers[0]}` : "None found", ""));
+  for (const name of now.makers) maker.add(new Option(name, name));
+  maker.value = now.makers.includes(now.maker) ? now.maker : "";
+  maker.disabled = !now.makers.length;
+  show("more", !now.makers.includes("Plexar Harness"));
   picked();
+}
+
+async function offer() {
+  now = await invoke("state");
+  show("offerkey", !now.plexar);
+  show("offerwrong", false);
+  $("harnesskey").value = "";
+  $("install").textContent = now.harness ? "Continue" : "Install";
+  card("offer");
 }
 
 const chosen = () => now.planners.find((p) => p.id === document.querySelector("[name=planner]:checked")?.value);
@@ -129,6 +144,32 @@ $("save").onclick = async () => {
   $("save").disabled = false;
   $("save").textContent = "Save";
 };
+$("maker").onchange = () => {
+  now.maker = $("maker").value;
+  invoke("maker", { name: now.maker }).catch(fail);
+};
+$("more").onclick = () => offer().catch(fail);
+$("getharnesskey").onclick = () => invoke("get_key", { planner: "plexar" }).catch(fail);
+$("notnow").onclick = () => {
+  invoke("decline");
+  card(null);
+};
+$("install").onclick = async () => {
+  show("offerwrong", false);
+  $("install").disabled = $("notnow").disabled = true;
+  say("Getting ready");
+  try {
+    await invoke("install", { key: $("harnesskey").value || null });
+    now = await invoke("state");
+    card(null);
+    if (!coding) say("Plexar Harness is installed");
+  } catch (e) {
+    $("offerwrong").textContent = e;
+    show("offerwrong");
+    idle();
+  }
+  $("install").disabled = $("notnow").disabled = false;
+};
 $("ok").onclick = () => invoke("agree").then(() => load()).catch(fail);
 
 $("halt").onclick = () => {
@@ -170,11 +211,14 @@ listen("voice", ({ payload: v }) => {
 });
 
 listen("coding", ({ payload }) => {
-  coding = payload.on;
+  coding = payload.on && payload.who;
   working(busy);
   if (!coding) answer(payload.text);
   if (!coding && !busy) idle();
 });
+
+listen("offer", () => offer().catch(fail));
+listen("install", ({ payload }) => say(payload < 100 ? `Downloading Plexar Harness: ${payload}%` : "Installing Plexar Harness"));
 
 listen("begin", ({ payload }) => {
   settings(false);

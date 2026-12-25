@@ -260,6 +260,17 @@ impl Desktop for Desk {
     fn point(&mut self, _: View, x: f64, _: f64) {
         self.0.lock().unwrap().push(format!("point {x:.2}"));
     }
+    /// After "switch", another window is in front at the second look only.
+    fn front(&self) -> Option<isize> {
+        let mut did = self.0.lock().unwrap();
+        let looks = did.iter().filter(|d| *d == "front").count();
+        did.push("front".into());
+        Some(if looks == 1 && did.iter().any(|d| d == "switch") {
+            2
+        } else {
+            1
+        })
+    }
     fn remember_front(&mut self) {}
     fn refocus(&mut self) -> Result<(), String> {
         self.0.lock().unwrap().push("refocus".into());
@@ -270,7 +281,8 @@ impl Desktop for Desk {
 fn desk(turns: &[&'static str], answer: Answer) -> (Ran, Vec<String>) {
     let did = Arc::new(Mutex::new(Vec::new()));
     let r = run_on(Mode::Drive, turns, answer, Some(Box::new(Desk(did.clone()))));
-    let did = did.lock().unwrap().clone();
+    let mut did = did.lock().unwrap().clone();
+    did.retain(|d| d != "front");
     (r, did)
 }
 
@@ -412,6 +424,20 @@ fn a_coding_job_goes_to_the_agent_and_ends_the_task() {
     assert_eq!(r.outcome, Ok("done: job: make a \"case\"".to_string()));
     let (r, _) = desk(&["code \"\"\n", "done \"no\"\n"], Answer::Yes);
     assert!(r.prompts[1].contains("Not run: code"), "{}", r.prompts[1]);
+}
+
+#[test]
+fn nothing_is_typed_when_another_window_came_to_the_front() {
+    let did = Arc::new(Mutex::new(vec!["switch".to_string()]));
+    let turns = ["type \"secret\"\npress return\n", "type \"b\"\n", "done \"ok\"\n"];
+    let r = run_on(Mode::Drive, &turns, Answer::Yes, Some(Box::new(Desk(did))));
+    assert!(
+        r.prompts[1].contains("another window came to the front"),
+        "{}",
+        r.prompts[1]
+    );
+    assert!(!r.prompts[1].contains("Ran"), "{}", r.prompts[1]);
+    assert!(r.prompts[2].contains("Ran: type"), "{}", r.prompts[2]);
 }
 
 #[test]

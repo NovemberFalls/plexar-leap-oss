@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use leap_core::consent::Gate;
 use leap_core::protocol::Mode;
+use plexar_leap::agent::{self, Agent};
 use plexar_leap::engine::{Answer, Question, Ui};
 use plexar_leap::quick::{self, First};
 use plexar_leap::run::{Job, run};
-use plexar_leap::{agent, planner};
+use plexar_leap::{fence, planner};
 
 const USAGE: &str =
     "usage: leap [--task TEXT] [--app NAME] [--mode drive|background|dry-run] [--planner SPEC] [--yes] [--fake]
@@ -120,10 +121,11 @@ impl Ui for Terminal {
     }
 
     fn code(&mut self, job: &str) -> Result<String, String> {
-        let exe = agent::ready()?;
+        let who =
+            Agent::pick(&std::env::var("LEAP_AGENT").unwrap_or_default()).ok_or("no coding agent is installed")?;
         let dir = agent::folder(&agent::root()?, job)?;
-        println!("a coding agent works in {}: {job}", dir.display());
-        agent::work(&exe, &dir, job, &|| false)
+        println!("{} works in {}: {job}", who.name(), dir.display());
+        agent::work(who, &dir, job, &|| false)
     }
 }
 
@@ -172,6 +174,9 @@ fn start(a: Args) -> Result<(), String> {
 }
 
 fn main() {
+    if let Some(code) = fence::started() {
+        std::process::exit(code);
+    }
     if let Err(e) = parse(std::env::args().skip(1)).and_then(start) {
         eprintln!("{e}");
         std::process::exit(1);

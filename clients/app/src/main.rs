@@ -2,6 +2,7 @@
 //! `plexar_leap` crate, on a thread of its own.
 #![windows_subsystem = "windows"]
 
+mod install;
 mod update;
 
 use std::collections::VecDeque;
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use leap_core::consent::{Gate, default_path};
 use leap_core::protocol::Mode;
-use plexar_leap::agent;
+use plexar_leap::agent::{self, Agent};
 use plexar_leap::engine::{Answer, Question, Ui};
 use plexar_leap::errors::{self, Noted, Record};
 use plexar_leap::keys;
@@ -74,6 +75,11 @@ struct Leap {
     stops: AtomicUsize,
     /// A coding agent is working.
     coding: AtomicBool,
+    /// The coding agent the user chose. Empty: the first one found.
+    maker: Mutex<String>,
+    /// The job that waits for an agent to be installed.
+    wanted: Mutex<Option<String>>,
+    installing: AtomicBool,
     /// It has to stop.
     halt: Arc<AtomicBool>,
     planner: Mutex<String>,
@@ -97,7 +103,7 @@ impl Leap {
         let reading = lock(&self.open).is_some_and(|since| since.elapsed() < READING);
         reading
             || self.busy()
-            || [&self.awake, &self.held, &self.coding]
+            || [&self.awake, &self.held, &self.coding, &self.installing]
                 .iter()
                 .any(|f| f.load(Ordering::SeqCst))
     }
@@ -164,7 +170,7 @@ fn save(leap: &Leap) -> Result<(), String> {
     let Some(path) = settings() else { return Ok(()) };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
-    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide) });
+    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "maker": *lock(&leap.maker) });
     std::fs::write(&path, v.to_string()).map_err(|e| format!("could not save the choice: {e}"))
 }
 
@@ -203,6 +209,10 @@ fn state(leap: State<Leap>) -> Value {
             "ready": key.is_none_or(|k| keys::get(k).is_some()),
         })).collect::<Vec<_>>(),
         "agreed": agreed,
+        "maker": *lock(&leap.maker),
+        "makers": Agent::ALL.iter().filter(|a| a.ready()).map(|a| a.name()).collect::<Vec<_>>(),
+        "harness": agent::harness().is_some(),
+        "plexar": keys::get("PLEXAR_API_KEY").is_some(),
         // null: the planner cannot start yet, e.g. its key is missing.
         "recipient": to.ok().map(|t| t.join(", ")),
     })
@@ -258,13 +268,21 @@ fn reading(on: bool, leap: State<Leap>) {
 #[tauri::command(async)]
 fn choose(planner: String, key: Option<String>, leap: State<Leap>) -> Result<(), String> {
     let (_, _, _, needs) = PLANNERS.iter().find(|p| p.0 == planner).ok_or("no such planner")?;
-    let new = needs.zip(key.filter(|k| !k.trim().is_empty()));
+    try_key(&planner, needs.zip(key.filter(|k| !k.trim().is_empty())))?;
+    *lock(&leap.planner) = planner;
+    save(&leap)?;
+    let _ = leap.work.send(Do::Warm);
+    Ok(())
+}
+
+/// Keep a new key only when the planner works with it.
+fn try_key(planner: &str, new: Option<(&'static str, String)>) -> Result<(), String> {
     let old = new.as_ref().and_then(|(name, _)| keys::stored(name));
     if let Some((name, key)) = &new {
         keys::save(name, key)?;
     }
     // Says what is missing or wrong.
-    if let Err(e) = planner::make(&planner).and_then(|mut p| p.check()) {
+    if let Err(e) = planner::make(planner).and_then(|mut p| p.check()) {
         match (new, old) {
             (Some((name, _)), Some(old)) => keys::save(name, &old)?,
             (Some((name, _)), None) => keys::remove(name),
@@ -272,9 +290,6 @@ fn choose(planner: String, key: Option<String>, leap: State<Leap>) -> Result<(),
         }
         return Err(e);
     }
-    *lock(&leap.planner) = planner;
-    save(&leap)?;
-    let _ = leap.work.send(Do::Warm);
     Ok(())
 }
 
@@ -505,42 +520,95 @@ impl Ui for Bar {
     }
 
     fn code(&mut self, job: &str) -> Result<String, String> {
-        let exe = agent::ready()?;
-        let leap = self.0.state::<Leap>();
-        if leap.coding.swap(true, Ordering::SeqCst) {
-            return Err("the coding agent is still busy with the last job".into());
+        if let Some(said) = make(&self.0, job)? {
+            return Ok(said);
         }
-        let dir = match agent::root().and_then(|r| agent::folder(&r, job)) {
-            Ok(dir) => dir,
-            Err(e) => {
-                leap.coding.store(false, Ordering::SeqCst);
-                return Err(e);
-            }
-        };
-        leap.halt.store(false, Ordering::SeqCst);
-        let _ = self.0.emit("coding", json!({ "on": true }));
-        let (app, job, at) = (self.0.clone(), job.to_string(), dir.display().to_string());
-        std::thread::spawn(move || {
-            let leap = app.state::<Leap>();
-            let done = agent::work(&exe, &dir, &job, &|| leap.halt.load(Ordering::SeqCst));
-            leap.coding.store(false, Ordering::SeqCst);
-            let ok = done.is_ok();
-            let text = done.unwrap_or_else(|e| format!("The coding agent: {e}"));
-            if ok {
-                let _ = explore(dir.as_os_str());
-            }
-            let _ = leap
-                .work
-                .send(Do::Made(job, format!("{text} (folder: {})", dir.display())));
-            let _ = app.emit(
-                "coding",
-                json!({ "on": false, "text": format!("{text}\n\n{}", dir.display()) }),
-            );
-        });
-        Ok(format!(
-            "Codex is working on it in {at}. I will tell you when it is ready"
-        ))
+        *lock(&self.0.state::<Leap>().wanted) = Some(job.into());
+        let _ = self.0.emit("offer", ());
+        Ok("To make things, Leap needs a coding agent".into())
     }
+}
+
+/// Give a job to a coding agent, which goes on by itself. None: there is no agent.
+fn make(app: &AppHandle, job: &str) -> Result<Option<String>, String> {
+    let leap = app.state::<Leap>();
+    let Some(who) = Agent::pick(&lock(&leap.maker)) else {
+        return Ok(None);
+    };
+    if leap.coding.swap(true, Ordering::SeqCst) {
+        return Err("the coding agent is still busy with the last job".into());
+    }
+    let dir = match agent::root().and_then(|r| agent::folder(&r, job)) {
+        Ok(dir) => dir,
+        Err(e) => {
+            leap.coding.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    leap.halt.store(false, Ordering::SeqCst);
+    let _ = app.emit("coding", json!({ "on": true, "who": who.name() }));
+    let said = format!(
+        "{} is working on it in {}. I will tell you when it is ready",
+        who.name(),
+        dir.display()
+    );
+    let (app, job) = (app.clone(), job.to_string());
+    std::thread::spawn(move || {
+        let leap = app.state::<Leap>();
+        let done = agent::work(who, &dir, &job, &|| leap.halt.load(Ordering::SeqCst));
+        leap.coding.store(false, Ordering::SeqCst);
+        if done.is_ok() {
+            let _ = explore(dir.as_os_str());
+        }
+        let text = done.unwrap_or_else(|e| format!("The coding agent: {e}"));
+        let _ = leap
+            .work
+            .send(Do::Made(job, format!("{text} (folder: {})", dir.display())));
+        let _ = app.emit(
+            "coding",
+            json!({ "on": false, "text": format!("{text}\n\n{}", dir.display()) }),
+        );
+    });
+    Ok(Some(said))
+}
+
+/// The user said yes to Plexar Harness. Then do the job that was waiting for it.
+#[tauri::command(async)]
+fn install(key: Option<String>, app: AppHandle, leap: State<Leap>) -> Result<(), String> {
+    // Before the download: without a key that works it would be for nothing.
+    if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
+        try_key("plexar", Some(("PLEXAR_API_KEY", key)))?;
+    } else if keys::get("PLEXAR_API_KEY").is_none() {
+        return Err("Plexar Harness needs a Plexar key. Paste yours first".into());
+    }
+    if leap.installing.swap(true, Ordering::SeqCst) {
+        return Err("it is being installed already".into());
+    }
+    let done = if agent::harness().is_some() {
+        Ok(())
+    } else {
+        install::harness(&|part| drop(app.emit("install", part)))
+    };
+    leap.installing.store(false, Ordering::SeqCst);
+    done?;
+    if let Some(job) = lock(&leap.wanted).take()
+        && let Some(said) = make(&app, &job)?
+    {
+        let _ = app.emit("line", said);
+    }
+    Ok(())
+}
+
+/// The user does not want an agent now.
+#[tauri::command]
+fn decline(leap: State<Leap>) {
+    *lock(&leap.wanted) = None;
+}
+
+#[tauri::command]
+fn maker(name: String, leap: State<Leap>) -> Result<(), String> {
+    *lock(&leap.maker) = name;
+    save(&leap)
 }
 
 fn work(app: &AppHandle, jobs: &Receiver<Do>) {
@@ -641,6 +709,9 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
 }
 
 fn main() {
+    if let Some(code) = plexar_leap::fence::started() {
+        std::process::exit(code);
+    }
     let (tx, rx) = channel();
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -664,6 +735,9 @@ fn main() {
             jobs: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
             coding: AtomicBool::new(false),
+            maker: Mutex::new(saved()["maker"].as_str().unwrap_or_default().into()),
+            wanted: Mutex::new(None),
+            installing: AtomicBool::new(false),
             halt: Arc::default(),
             planner: Mutex::new(
                 // LEAP_PLANNER=demo runs the whole app offline, for tests.
@@ -682,6 +756,9 @@ fn main() {
             guide,
             reading,
             agree,
+            install,
+            decline,
+            maker,
             always,
             hold,
             stop,

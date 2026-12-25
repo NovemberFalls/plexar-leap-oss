@@ -238,7 +238,7 @@ fn a_stop_ends_the_coding_agent() {
     let mark = dir.join("tick.txt");
     let job = "Run this one PowerShell command and nothing else: 1..300 | % { Set-Content tick.txt $_; Start-Sleep 1 }";
     let begun = std::time::Instant::now();
-    let done = agent::work(&agent::ready().unwrap(), &dir, job, &|| {
+    let done = agent::work(agent::Agent::Codex, &dir, job, &|| {
         mark.is_file() || begun.elapsed().as_secs() > 120
     });
     assert_eq!(done, Err("stopped by you".into()));

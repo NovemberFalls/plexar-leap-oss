@@ -1,7 +1,7 @@
 [package]
 name = "plexar-leap-app"
 description = "Plexar Leap"
-version = "0.8.6"
+version = "0.8.7"
 edition.workspace = true
 rust-version = "1.88"
 license.workspace = true
@@ -20,6 +20,8 @@ leap-core.workspace = true
 leap-windows = { path = "../windows" }
 serde_json.workspace = true
 base64 = "=0.23.1"
+minisign-verify = "=0.2.5"
+ureq = "=3.6.0"
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"

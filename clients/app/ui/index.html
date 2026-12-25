@@ -28,6 +28,21 @@
         <div class="row"><button id="read">Close</button></div>
       </section>
 
+      <section id="offer" class="card" aria-label="Coding agent" hidden>
+        <p>To make things, Leap needs a coding agent. Plexar Harness is one: it works with your Plexar key and only changes files in the folder of the job.</p>
+        <p class="small">A download of about 140 MB. If you prefer Codex or Claude Code, install that and ask again.</p>
+        <div id="offerkey" hidden>
+          <label class="small" for="harnesskey">Your Plexar key, kept in Windows Credential Manager</label>
+          <div class="field"><input id="harnesskey" type="password" autocomplete="off" spellcheck="false" />
+            <button id="getharnesskey">Get a key</button></div>
+        </div>
+        <p id="offerwrong" class="small bad" role="alert" hidden></p>
+        <div class="row">
+          <button id="notnow">Not now</button>
+          <button id="install" class="solid">Install</button>
+        </div>
+      </section>
+
       <section id="consent" class="card" hidden>
         <p>While a task runs, Leap sends pictures of your screen, and the text of pages and documents it reads, to <b id="who"></b> and uses your mouse and keyboard.</p>
         <p class="small">Password managers are blacked out. Press Esc twice to stop at any time.</p>
@@ -45,7 +60,7 @@
           <dt>Try</dt>
           <dd>&ldquo;Open Chrome&rdquo;, &ldquo;put it on the left&rdquo;, &ldquo;write a reply that I will be late&rdquo;.</dd>
           <dt>Make</dt>
-          <dd>&ldquo;Build me a snake game&rdquo;, &ldquo;make a case for my phone&rdquo;: Codex, if you have it, makes it on its own in a new folder in Documents, Leap.</dd>
+          <dd>&ldquo;Build me a snake game&rdquo;, &ldquo;make a case for my phone&rdquo;: a coding agent makes it on its own in a new folder in Documents, Leap.</dd>
           <dt>Stop</dt>
           <dd>Leap acts without asking. Press Esc twice, click Stop, or say &ldquo;stop&rdquo; with Always listen on.</dd>
           <dt>Teach</dt>
@@ -66,6 +81,11 @@
           <label class="small" for="key">API key, kept in Windows Credential Manager</label>
           <div class="field"><input id="key" type="password" autocomplete="off" spellcheck="false" />
             <button id="getkey">Get a key</button></div>
+        </div>
+        <div id="makerrow" class="row">
+          <label class="small" for="maker">Who makes things, such as programs</label>
+          <select id="maker"></select>
+          <button id="more">Install Plexar Harness</button>
         </div>
         <p id="wrong" class="small bad" role="alert" hidden></p>
         <div class="row">

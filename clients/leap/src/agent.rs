@@ -1,6 +1,6 @@
-//! Hands a job to the user's own Codex. It works alone in a new folder, and
-//! Windows keeps its commands from writing elsewhere (the temp folder is open
-//! too). Claude Code has no such sandbox on Windows, so it is not used here.
+//! Hands a job to a coding agent on this computer. It works alone in a new
+//! folder, and Windows keeps it from writing elsewhere: Codex with its own
+//! sandbox (which leaves the temp folder open), the others behind Leap's fence.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::codex;
+use crate::api::Api;
 use crate::planner::quiet;
+use crate::{claude, codex, fence, keys};
 
 const LIMIT: Duration = Duration::from_secs(40 * 60);
 
@@ -50,29 +51,132 @@ pub fn root() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join("Documents").join("Leap"))
 }
 
-/// Whether there is an agent for `work`.
-pub fn ready() -> Result<PathBuf, String> {
-    codex::exe().ok_or_else(|| {
-        "no coding agent that can work alone: install Codex (npm i -g @openai/codex) and sign in with codex login"
-            .into()
-    })
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Agent {
+    Codex,
+    Claude,
+    Harness,
 }
 
-/// Do the job in `dir` and wait for it. Ok: what the agent says it made.
-pub fn work(exe: &Path, dir: &Path, job: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
-    let err = |e: std::io::Error| format!("Codex: {e}");
+impl Agent {
+    /// The first one that is ready is used, unless the user chose another.
+    pub const ALL: [Agent; 3] = [Agent::Codex, Agent::Claude, Agent::Harness];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Codex => "Codex",
+            Agent::Claude => "Claude Code",
+            Agent::Harness => "Plexar Harness",
+        }
+    }
+
+    fn exe(self) -> Option<PathBuf> {
+        match self {
+            Agent::Codex => codex::exe(),
+            Agent::Claude => claude::exe().ok(),
+            Agent::Harness => harness().map(|h| h.join("node\\node.exe")).filter(|n| n.is_file()),
+        }
+    }
+
+    pub fn ready(self) -> bool {
+        self.exe().is_some() && (self != Agent::Harness || keys::get("PLEXAR_API_KEY").is_some())
+    }
+
+    /// The one named `wish` when it is ready, else the first that is.
+    pub fn pick(wish: &str) -> Option<Agent> {
+        let ready = || Agent::ALL.into_iter().filter(|a| a.ready());
+        ready().find(|a| a.name() == wish).or_else(|| ready().next())
+    }
+
+    fn command(self, dir: &Path) -> Result<Command, String> {
+        let exe = self.exe().ok_or("it is not installed")?;
+        if self == Agent::Codex {
+            let mut cmd = Command::new(exe);
+            cmd.args(["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config"])
+                .args(["--sandbox", "workspace-write", "--color", "never"])
+                .args(["-c", "windows.sandbox=\"unelevated\"", "-c", "web_search=\"live\"", "-"]);
+            for k in codex::BILLED_ENV {
+                cmd.env_remove(k);
+            }
+            return Ok(cmd);
+        }
+        let tmp = opened("tmp")?;
+        fence::open(dir)?;
+        let mut cmd = fence::command(&exe)?;
+        cmd.env("TEMP", &tmp).env("TMP", &tmp);
+        if self == Agent::Claude {
+            // Allowed everything, because the fence decides what it can change.
+            cmd.args([
+                "-p",
+                "--permission-mode",
+                "bypassPermissions",
+                "--no-session-persistence",
+            ])
+            .args(["--strict-mcp-config", "--setting-sources", ""])
+            .env("CLAUDE_CODE_TMPDIR", &tmp)
+            .env_remove("CLAUDECODE");
+            for k in claude::BILLED_ENV {
+                cmd.env_remove(k);
+            }
+            return Ok(cmd);
+        }
+        let runtime = harness().ok_or("it is not installed")?;
+        let cli = runtime.join("harness\\packages\\bundle\\plexar\\cli");
+        let home = opened("harness")?;
+        let mut setup = Command::new(&exe);
+        setup.arg(cli.join("setup.mjs")).arg("profiles").env("DSH_HOME", &home);
+        // Every time: an update of the harness changes what it needs.
+        if !quiet(&mut setup).output().is_ok_and(|o| o.status.success()) {
+            return Err("its setup failed; install it again".into());
+        }
+        let [base, key, model] = Api::plexar_login()?;
+        cmd.arg(cli.join("plexar-harness.mjs"))
+            .args(["-p", "-m", "full-access", "--no-thinking"])
+            .env("DSH_HOME", &home)
+            .env("PLEXAR_HARNESS_SETTINGS", home.join("leap.json"))
+            .env("PLEXAR_BYO_BASE_URL", base)
+            .env("PLEXAR_BYO_MODEL", model)
+            .env("PLEXAR_BYO_API_KEY", key)
+            .env("NO_COLOR", "1");
+        Ok(cmd)
+    }
+}
+
+/// Where the installed Plexar Harness keeps its programs.
+pub fn harness() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Plexar Harness\\plexar-runtime");
+    dir.is_dir().then_some(dir)
+}
+
+/// A folder of Leap's own that an agent may write in.
+fn opened(name: &str) -> Result<PathBuf, String> {
+    let home = std::env::var("USERPROFILE").map_err(|_| "no home folder")?;
+    let dir = PathBuf::from(home).join(".plexar-leap").join("agent").join(name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fence::open(&dir)?;
+    Ok(dir)
+}
+
+/// Do the job in the new folder `dir` and wait for it. Ok: what the agent says it made.
+pub fn work(agent: Agent, dir: &Path, job: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    let cmd = agent.command(dir).map_err(|e| format!("{}: {e}", agent.name()))?;
+    let said = wait(cmd, agent.name(), dir, job, stopped)?;
+    Ok(if agent == Agent::Harness { last(&said) } else { said })
+}
+
+/// The harness prints its whole work; each step and message begins with a dot.
+fn last(said: &str) -> String {
+    let end = said.rsplit("\n● ").next().unwrap_or(said);
+    end.trim().trim_start_matches("● ").replace("\n  ", "\n")
+}
+
+fn wait(mut cmd: Command, name: &str, dir: &Path, job: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    let err = |e: std::io::Error| format!("{name}: {e}");
     let log = dir.join("leap-log.txt");
-    let mut cmd = Command::new(exe);
-    cmd.args(["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config"])
-        .args(["--sandbox", "workspace-write", "--color", "never"])
-        .args(["-c", "windows.sandbox=\"unelevated\"", "-c", "web_search=\"live\"", "-"])
-        .current_dir(dir)
+    cmd.current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(File::create(&log).map_err(err)?);
-    for k in codex::BILLED_ENV {
-        cmd.env_remove(k);
-    }
     let mut child = quiet(&mut cmd).spawn().map_err(err)?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     let reader = std::thread::spawn(move || {
@@ -101,7 +205,7 @@ pub fn work(exe: &Path, dir: &Path, job: &str, stopped: &dyn Fn() -> bool) -> Re
     };
     let said = reader.join().unwrap_or_default();
     if !status.success() || said.is_empty() {
-        return Err(format!("Codex did not finish. Its log: {}", log.display()));
+        return Err(format!("{name} did not finish. Its log: {}", log.display()));
     }
     Ok(said)
 }
@@ -124,14 +228,29 @@ mod tests {
     }
 
     #[test]
+    fn only_the_last_message_of_the_harness_is_shown() {
+        let said = "● pwsh(python x.py)\n  ⎿ ok\n    … +3 lines\n\n● I made x.py.\n\n  It is tested.";
+        assert_eq!(last(said), "I made x.py.\n\nIt is tested.");
+        assert_eq!(last("● Done"), "Done");
+    }
+
+    #[test]
     #[cfg(windows)]
     fn a_job_that_fails_or_is_stopped_says_so() {
         let dir = folder(&std::env::temp_dir(), "leap agent test").unwrap();
-        // Not Codex: it ends at once with an error.
-        let e = work(Path::new("C:\\Windows\\System32\\where.exe"), &dir, "x", &|| false).unwrap_err();
+        // It ends at once with an error.
+        let run = |stop: bool| {
+            wait(
+                Command::new("C:\\Windows\\System32\\where.exe"),
+                "X",
+                &dir,
+                "x",
+                &|| stop,
+            )
+        };
+        let e = run(false).unwrap_err();
         assert!(e.contains("leap-log.txt"), "{e}");
-        let e = work(Path::new("C:\\Windows\\System32\\where.exe"), &dir, "x", &|| true);
-        assert!(e.is_err());
+        assert!(run(true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

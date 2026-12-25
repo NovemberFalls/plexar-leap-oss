@@ -50,6 +50,8 @@ pub trait Desktop: Send {
     /// Glide the pointer to a point (fractions of the screenshot), so the user
     /// sees where Leap is about to act.
     fn point(&mut self, view: View, x: f64, y: f64);
+    /// The window in front. None while that is nothing, or Leap itself.
+    fn front(&self) -> Option<isize>;
     /// Remember the window in front, before a question takes the focus.
     fn remember_front(&mut self);
     /// Give the focus back to the app being worked in.
@@ -668,6 +670,11 @@ mod win {
                 )]);
                 std::thread::sleep(Duration::from_millis(12));
             }
+        }
+
+        fn front(&self) -> Option<isize> {
+            let h = foreground();
+            (!h.is_invalid() && !mine(probe::pid_of(h))).then_some(h.0 as isize)
         }
 
         fn remember_front(&mut self) {

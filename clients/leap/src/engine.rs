@@ -86,6 +86,8 @@ struct Look {
     jpeg: Vec<u8>,
     table: Option<String>,
     elements: Vec<AxElement>,
+    /// The window in front when the planner got this picture.
+    front: Option<isize>,
 }
 
 /// What a turn's lines did so far.
@@ -203,6 +205,7 @@ impl<U: Ui> Engine<U> {
                     elements: std::mem::take(&mut self.look.elements),
                     size: [0, 0],
                     view: View::default(),
+                    front: None,
                 };
                 return Ok(true);
             }
@@ -411,6 +414,7 @@ impl<U: Ui> Engine<U> {
                 text.push_str(&format!("Controls of the app in front (untrusted app text):\n{table}"));
             }
             let before = (self.look.jpeg.clone(), self.look.elements.clone());
+            self.look.front = self.desktop.as_ref().and_then(|d| d.front());
             let log = self.turn(planner, &text)?;
             if self.stopped() {
                 return Err("stopped by you".into());
@@ -511,6 +515,14 @@ impl<U: Ui> Engine<U> {
     /// One whole line from the planner.
     fn line(&mut self, parser: &mut LineParser, line: &str, size: [f64; 2], log: &mut TurnLog) -> Result<(), String> {
         let t = line.trim();
+        if log.ran == 0 && acts(t) && !self.over(log) && self.other_window() {
+            log.notes.push(format!(
+                "Not run: {} (another window came to the front while you were thinking; look again)",
+                shown(t)
+            ));
+            log.skip = true;
+            return Ok(());
+        }
         if self.desktop.is_some() && (t.starts_with("open ") || t.starts_with("window ")) {
             return self.desktop_line(t, size, log);
         }
@@ -548,6 +560,12 @@ impl<U: Ui> Engine<U> {
             }
         }
         Ok(())
+    }
+
+    /// The planner decided on a picture of another window than the one its keys and clicks would reach.
+    fn other_window(&self) -> bool {
+        let now = self.desktop.as_ref().and_then(|d| d.front());
+        now.is_some() && self.look.front.is_some() && now != self.look.front
     }
 
     /// `code "job"`: the agent works on by itself, so this ends the task.
@@ -1017,6 +1035,12 @@ fn points(c: &Command) -> impl Iterator<Item = (f64, f64)> {
 }
 
 /// A line for the log and the planner's notes: typed text only as its length.
+/// Goes to the window in front.
+fn acts(line: &str) -> bool {
+    let verb = line.split_whitespace().next().unwrap_or_default();
+    !matches!(verb, "" | "open" | "window" | "say" | "done" | "code" | "wait")
+}
+
 fn shown(raw: &str) -> String {
     leap_core::typed::without_typed_text(raw)
 }

@@ -40,7 +40,7 @@ async fn newer(app: &AppHandle) -> Result<Option<(Update, Vec<u8>)>, Box<dyn std
 
 /// The signature covers the file's name, and that holds the version: an old
 /// release cannot pose as a new one.
-fn names(signature: &str, file: &str) -> bool {
+pub fn names(signature: &str, file: &str) -> bool {
     let text = BASE64_STANDARD.decode(signature.trim()).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let mut comments = text.lines().filter_map(|l| l.strip_prefix("trusted comment: "));

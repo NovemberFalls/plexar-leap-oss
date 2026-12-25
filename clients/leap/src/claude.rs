@@ -15,7 +15,7 @@ use crate::planner::{JsonLines, OnText, Planner, SYSTEM, TURN_TIMEOUT, empty_dir
 
 /// Variables that would move the CLI from the subscription to a billed key or
 /// to another server.
-const BILLED_ENV: &[&str] = &[
+pub const BILLED_ENV: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
@@ -42,7 +42,7 @@ enum Step {
 }
 
 /// The installer's folder, then npm's.
-fn exe() -> Result<PathBuf, String> {
+pub fn exe() -> Result<PathBuf, String> {
     let dir = |var: &str, rest: &str| PathBuf::from(std::env::var(var).unwrap_or_default()).join(rest);
     find_exe(
         "claude",
