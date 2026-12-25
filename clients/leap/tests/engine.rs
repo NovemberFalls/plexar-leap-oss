@@ -254,6 +254,9 @@ impl Desktop for Desk {
             _ => Ok(true),
         }
     }
+    fn arrived(&self, typed: &str) -> Result<(), String> {
+        typed.strip_prefix("lost ").map_or(Ok(()), |t| Err(t.into()))
+    }
     fn is_leap(&self, _: View, x: f64, _: f64) -> bool {
         x > 0.9
     }
@@ -441,6 +444,41 @@ fn nothing_is_typed_when_another_window_came_to_the_front() {
 }
 
 #[test]
+fn text_that_did_not_arrive_is_never_called_done() {
+    let turns = [
+        "type \"lost b\"\npress return\ndone \"ok\"\n",
+        "type \"b\"\ndone \"ok\"\n",
+    ];
+    let r = run_on(
+        Mode::Drive,
+        &turns,
+        Answer::Yes,
+        Some(Box::new(Desk(Default::default()))),
+    );
+    assert!(r.prompts[1].contains("Not as you wrote it"), "{}", r.prompts[1]);
+    assert!(!r.prompts[1].contains("Ran: press"), "{}", r.prompts[1]);
+    assert_eq!(r.prompts.len(), 2);
+}
+
+#[test]
+fn text_that_cannot_be_read_back_is_looked_at_before_done() {
+    let turns = ["type \"lost \"\npress return\ndone \"no\"\n", "done \"yes\"\n"];
+    let r = run_on(
+        Mode::Drive,
+        &turns,
+        Answer::Yes,
+        Some(Box::new(Desk(Default::default()))),
+    );
+    assert!(r.prompts[1].contains("Ran: press return"), "{}", r.prompts[1]);
+    assert!(
+        r.prompts[1].contains("look at what you drew or typed"),
+        "{}",
+        r.prompts[1]
+    );
+    assert_eq!(r.prompts.len(), 2);
+}
+
+#[test]
 fn an_unclear_request_ends_at_once_and_nothing_is_done() {
     let (r, did) = desk(&["done \"unclear: which window?\"\n"], Answer::Yes);
     assert_eq!(r.outcome, Ok("done: unclear: which window?".into()));
@@ -497,7 +535,7 @@ fn a_drawing_goes_out_as_held_strokes() {
         "done \"drawn\"\n",
     ];
     let (r, did) = desk(&turns, Answer::Yes);
-    assert!(r.prompts[1].contains("look at your drawing"), "{}", r.prompts[1]);
+    assert!(r.prompts[1].contains("look at what you drew"), "{}", r.prompts[1]);
     assert_eq!(r.outcome, Ok("done: drawn".into()));
     assert!(did.contains(&"point 0.08".to_string()), "{did:?}");
     let (r, _) = desk(&["stroke 100 100 1270 100\n", "done \"ok\"\n"], Answer::Yes);

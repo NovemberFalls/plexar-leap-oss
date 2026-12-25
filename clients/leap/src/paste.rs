@@ -136,6 +136,35 @@ fn after(pid: u32, end: &str) -> Option<bool> {
     Some(letters(&text_before_caret(pid, 200)?).ends_with(end))
 }
 
+/// `typed` is not in `there`, the text before the cursor: the end of `there`.
+/// Capitals do not count, as Word corrects them.
+fn differs(there: &str, typed: &str) -> Option<String> {
+    let plain = |s: &str| letters(s).to_lowercase();
+    let typed: Vec<char> = plain(typed).chars().collect();
+    let end: String = typed[typed.len().saturating_sub(60)..].iter().collect();
+    if end.is_empty() || plain(there).contains(&end) {
+        return None;
+    }
+    let there: Vec<char> = there.chars().collect();
+    Some(there[there.len().saturating_sub(80)..].iter().collect())
+}
+
+/// Whether `typed` stands before the cursor. Err: what stands there instead, empty when that cannot be told.
+pub fn arrived(hwnd: isize, typed: &str) -> Result<(), String> {
+    let pid = probe::owner_of(probe::hwnd(hwnd)).0;
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        let there = text_before_caret(pid, 200).ok_or("")?;
+        let Some(there) = differs(&there, typed) else {
+            return Ok(());
+        };
+        if Instant::now() > until {
+            return Err(there.trim().into());
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
 fn press_paste() {
     let key = |k: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -209,6 +238,19 @@ pub fn paste(hwnd: isize, app: &str, text: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_is_compared_with_what_stands_there() {
+        assert_eq!(differs("Dear Ann,\r\nthank you", "dear Ann,\nthank you"), None);
+        assert_eq!(
+            differs("Dear Ann, thnk you", "thank you").as_deref(),
+            Some("Dear Ann, thnk you")
+        );
+        let long = "word ".repeat(100);
+        assert_eq!(differs(&long[300..], &long), None);
+        assert_eq!(differs("", "text").as_deref(), Some(""));
+        assert_eq!(differs("a", " - "), None);
+    }
 
     /// Overwrites the clipboard for a moment: `cargo test -- --ignored`.
     #[test]

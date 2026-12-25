@@ -17,11 +17,28 @@ const LIMIT: Duration = Duration::from_secs(40 * 60);
 const RULES: &str = "You work alone in this new, empty folder. Nobody can answer questions: decide, and say what you assumed.
 - Only make files here. Do not try to get around a refusal.
 - Look up facts such as sizes on the web, from the maker when possible, and name the source. Never make a measurement up: if you cannot find one, say so clearly.
-- For a 3D model write a Python script for Blender and run it with --background --factory-startup --python. If Blender is installed it is in C:\\Program Files\\Blender Foundation. Work in millimeters, put the sizes at the top of the script, export an STL, then load it again and check that its size is right and that it is closed (every edge has two faces). Also render one picture of it as preview.png and look at it.
+- For a 3D model write a Python script for Blender and run it with --background --factory-startup --python. If Blender is installed it is in C:\\Program Files\\Blender Foundation. Work in millimeters, put the sizes at the top of the script, export an STL, then load it again and check that its size is right and that it is closed (every edge has two faces). Also render one picture of it as preview.png, look at it, and compare every part with the job. If you could not look at it, say so at the end.
 - Run or test what you made before you finish.
 - End with a short message in plain words, 80 words at most, no markdown: what you made, the name of the main file, and what is not certain or not checked.
 
 The job:
+";
+
+/// The harness takes a model of one's own for blind and half as large.
+const PICTURES: &str = "\
+- id: llm-pi-ai
+  config:
+    providers: !!js |-
+      ({ byo: {
+        displayName: 'Plexar',
+        apiKeyEnv: 'PLEXAR_BYO_API_KEY',
+        api: 'openai-completions',
+        baseURL: process.env.PLEXAR_BYO_BASE_URL,
+        models: [{
+          id: process.env.PLEXAR_BYO_MODEL, name: 'Plexar', input: ['text', 'image'],
+          contextWindow: 262144, maxTokens: 32768,
+        }],
+      } })
 ";
 
 /// A new folder named after the job.
@@ -129,9 +146,13 @@ impl Agent {
         if !quiet(&mut setup).output().is_ok_and(|o| o.status.success()) {
             return Err("its setup failed; install it again".into());
         }
+        let pictures = home.join("pictures.yml");
+        std::fs::write(&pictures, PICTURES).map_err(|e| e.to_string())?;
         let [base, key, model] = Api::plexar_login()?;
         cmd.arg(cli.join("plexar-harness.mjs"))
             .args(["-p", "-m", "full-access", "--no-thinking"])
+            .arg("--patch")
+            .arg(&pictures)
             .env("DSH_HOME", &home)
             .env("PLEXAR_HARNESS_SETTINGS", home.join("leap.json"))
             .env("PLEXAR_BYO_BASE_URL", base)

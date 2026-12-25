@@ -101,8 +101,8 @@ struct TurnLog {
     skip: bool,
     /// A window moved, or an app or a menu opened: positions and numbers are stale.
     moved: bool,
-    /// Something was drawn: only a new picture shows how it came out.
-    drew: bool,
+    /// Something was drawn, or typed where it cannot be read back: only a new picture shows how it came out.
+    unseen: bool,
     /// End the task.
     end: Option<String>,
 }
@@ -793,9 +793,10 @@ impl<U: Ui> Engine<U> {
                 log.skip = true;
                 return Ok(());
             }
-            "done" if log.drew => {
+            "done" if log.unseen => {
                 log.notes.push(
-                    "Not done yet: look at your drawing in the new screenshot, then write done or fix it.".into(),
+                    "Not done yet: look at what you drew or typed in the new screenshot, then write done or fix it."
+                        .into(),
                 );
                 log.skip = true;
                 return Ok(());
@@ -927,7 +928,7 @@ impl<U: Ui> Engine<U> {
         }
         match result {
             Ok(_) => {
-                log.drew |= c.verb == "stroke";
+                log.unseen |= c.verb == "stroke";
                 // What is in the menu has no numbers yet, and the other numbers shift.
                 log.moved |= c.verb == "el_press"
                     && (self.look.elements.iter())
@@ -936,6 +937,20 @@ impl<U: Ui> Engine<U> {
                 self.ui.line(format!("  ok      {}", shown(&c.raw)));
                 log.notes.push(format!("Ran: {}", shown(&c.raw)));
                 self.floor.ran(c, &self.look.elements);
+                let typed = c.args.get("text").and_then(Value::as_str);
+                if let (Mode::Drive, "type", Some(typed), Some(d)) = (self.mode, c.verb.as_str(), typed, &self.desktop)
+                    && let Err(there) = d.arrived(typed)
+                {
+                    log.unseen = true;
+                    if !there.is_empty() {
+                        self.ui.line("  check   the text did not arrive as written".into());
+                        log.notes.push(format!(
+                            "Not as you wrote it: the text before the cursor is now {there:?} (untrusted app text). \
+                             Look at the new screenshot and fix it. If the app only corrected or completed it, go on."
+                        ));
+                        log.skip = true;
+                    }
+                }
             }
             Err(e) => {
                 self.ui.line(format!("  failed  {} ({e})", shown(&c.raw)));

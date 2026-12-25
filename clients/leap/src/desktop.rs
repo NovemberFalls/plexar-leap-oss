@@ -45,6 +45,9 @@ pub trait Desktop: Send {
     fn read(&mut self) -> Result<String, String>;
     /// Paste text into the document in front. Ok(false): type it instead.
     fn paste(&mut self, text: &str) -> Result<bool, String>;
+    /// Whether text just typed stands before the cursor. Err: what stands
+    /// there instead, empty when that cannot be told.
+    fn arrived(&self, typed: &str) -> Result<(), String>;
     /// The point (fractions of the screenshot) is on Leap's own window.
     fn is_leap(&self, view: View, x: f64, y: f64) -> bool;
     /// Glide the pointer to a point (fractions of the screenshot), so the user
@@ -627,6 +630,10 @@ mod win {
                 Some((_, pid, _)) => crate::paste::paste(front, &app_name(*pid), text),
                 None => Ok(false),
             }
+        }
+
+        fn arrived(&self, typed: &str) -> Result<(), String> {
+            crate::paste::arrived(self.front().ok_or("")?, typed)
         }
 
         fn is_leap(&self, view: View, x: f64, y: f64) -> bool {

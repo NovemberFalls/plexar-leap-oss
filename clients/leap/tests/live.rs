@@ -87,6 +87,77 @@ fn opens_moves_types_and_closes() {
     );
 }
 
+/// Types into a page that swallows every q, and calls it done at once.
+struct Swallowed(u32);
+
+impl Planner for Swallowed {
+    fn name(&self) -> String {
+        "script".into()
+    }
+    fn recipient(&self) -> Option<String> {
+        None
+    }
+    fn plan(&mut self, _: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
+        for l in text.lines().filter(|l| l.contains("Not ")) {
+            println!("    sees: {l}");
+        }
+        let open: Vec<&str> = text.lines().filter(|l| l.starts_with('W')).collect();
+        let page = open.iter().position(|l| l.contains("LeapReadback"));
+        self.0 += 1;
+        let reply = match (self.0, page) {
+            (1, Some(i)) => format!("window {} maximize\n", open[i].split(' ').next().unwrap()),
+            // Never type into a window of the user.
+            (2, Some(0)) => {
+                // The page fills the screen, and so does its field.
+                let size = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Screenshot: ")?.split_once(','));
+                let (w, h) = size.and_then(|s| s.0.split_once('x')).unwrap();
+                let half = |n: &str| n.parse::<u32>().unwrap() / 2;
+                format!("click {} {}\ntype \"quick fox\"\ndone \"wrong\"\n", half(w), half(h))
+            }
+            (3, Some(0)) if text.contains("Not as you wrote it") => "type \" and dog\"\ndone \"right\"\n".into(),
+            _ => "say \"off\"\ndone \"off\"\n".into(),
+        };
+        on_text(&reply);
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "uses the real desktop"]
+fn text_a_page_swallows_is_noticed() {
+    leap_windows::win::init().unwrap();
+    let dir = std::env::temp_dir().join(format!("leap-readback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = dir.join("page.html");
+    let html = "<title>LeapReadback</title><textarea style='position:fixed;inset:0;width:100%;height:100%' \
+        oninput=\"value=value.replace(/q/g,'')\"></textarea>";
+    std::fs::write(&page, html).unwrap();
+    let mut edge = std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        .arg(format!("--app=file:///{}", page.display()).replace('\\', "/"))
+        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+        .args([
+            "--no-first-run",
+            "--disable-extensions",
+            "--disable-sync",
+            "--edge-skip-compat-layer-relaunch",
+        ])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let job = Job {
+        mode: Mode::Drive,
+        app: None,
+        fake: false,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = run(&job, &mut Swallowed(0), Yes, "test", &stop, &mut |n| println!("{n}"));
+    let _ = edge.kill();
+    let _ = edge.wait();
+    assert_eq!(done, Ok("done: right".into()));
+}
+
 /// Two windows of one process, as with Chrome: the other one being in front
 /// must not pass for success, and a minimized one must really come up.
 #[test]
