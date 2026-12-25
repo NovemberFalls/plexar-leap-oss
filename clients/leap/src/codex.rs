@@ -39,7 +39,7 @@ const DISABLE: &[&str] = &[
     "request_permissions_tool",
 ];
 const TEXT_ITEMS: &[&str] = &["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"];
-const BILLED_ENV: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"];
+pub const BILLED_ENV: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"];
 
 pub struct Codex {
     model: String,
@@ -140,6 +140,12 @@ fn lockdown(exe: &Path) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+pub fn exe() -> Option<PathBuf> {
+    let npm = PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+        .join("npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin");
+    find_exe("codex", &[npm])
+}
+
 impl Codex {
     pub fn new(model: &str) -> Codex {
         Codex {
@@ -149,10 +155,7 @@ impl Codex {
     }
 
     fn start(&self) -> Result<Rpc, String> {
-        let npm = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(
-            "npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin",
-        );
-        let exe = find_exe("codex", &[npm]).ok_or(
+        let exe = exe().ok_or(
             "Codex is not installed. In a terminal, run npm i -g @openai/codex and codex login, then press Save again",
         )?;
         let mut cmd = Command::new(&exe);

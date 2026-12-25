@@ -100,6 +100,9 @@ sign-in. The CLIs run without tools: they can only write text.
 - For a question about a page or document, Leap also sends its text (up to 20,000 characters), including what is scrolled
   out of sight.
 - Longer text goes into Word, PowerPoint, Notepad, WordPad and OneNote through the clipboard. What was on it is put back.
+- "Build me a ..." or "make a case for my phone" goes to Codex, when it is installed: only the request, not the screen. It works
+  without asking, in a new folder in `Documents\Leap`. Its sandbox stops it from changing other files (except the temp folder),
+  but it can read them. "Stop" ends it.
 - The app acts without asking, also when it closes windows, deletes, sends or pays. Stop it with the Stop button or Esc
   twice. The planner is told to send, delete, buy or submit only what you asked for; that is an instruction to a model,
   not a lock. Dangerous shell text is always refused.

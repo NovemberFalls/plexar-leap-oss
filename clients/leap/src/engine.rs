@@ -64,6 +64,10 @@ pub trait Ui: Send {
     fn line(&mut self, text: String);
     /// Must return No when `stop` is set.
     fn ask(&mut self, q: &Question, stop: &AtomicBool) -> Answer;
+    /// Give a job to a coding agent. Ok is what to tell the user now.
+    fn code(&mut self, _job: &str) -> Result<String, String> {
+        Err("there is no coding agent here".into())
+    }
 }
 
 pub struct Question {
@@ -514,6 +518,10 @@ impl<U: Ui> Engine<U> {
             self.read(log);
             return Ok(());
         }
+        if let Some(job) = t.strip_prefix("code ") {
+            self.code(t, job, log);
+            return Ok(());
+        }
         match board::expand(t) {
             Some(Ok(lines)) => {
                 for l in lines {
@@ -540,6 +548,32 @@ impl<U: Ui> Engine<U> {
             }
         }
         Ok(())
+    }
+
+    /// `code "job"`: the agent works on by itself, so this ends the task.
+    fn code(&mut self, line: &str, job: &str, log: &mut TurnLog) {
+        if self.over(log) {
+            return;
+        }
+        let job = match parse_line(&format!("type {job}"), None, None, 0, None, true) {
+            Some(Parsed::Command(c)) => (c.args.get("text").and_then(Value::as_str)).map(|t| t.trim().to_string()),
+            _ => None,
+        };
+        let done = match job.filter(|j| !j.is_empty()) {
+            None => Err("write code \"the job\", 2000 characters at most".into()),
+            Some(_) if self.mode != Mode::Drive => Ok("a coding agent would do this".into()),
+            Some(job) => self.ui.code(&job),
+        };
+        match done {
+            Ok(said) => {
+                log.ran += 1;
+                log.done = Some(said);
+            }
+            Err(e) => {
+                log.notes.push(format!("Not run: {} ({e})", shown(line)));
+                log.skip = true;
+            }
+        }
     }
 
     /// Paste a long `type` line, whole: Word drops a space between two pastes.

@@ -228,3 +228,24 @@ fn a_private_clipboard_is_noticed() {
     };
     assert_eq!((set(true), set(false)), (true, false));
 }
+
+/// Uses the owner's Codex: a stop ends the job and what it started.
+#[test]
+#[ignore = "runs Codex"]
+fn a_stop_ends_the_coding_agent() {
+    use plexar_leap::agent;
+    let dir = agent::folder(&std::env::temp_dir(), "leap stop test").unwrap();
+    let mark = dir.join("tick.txt");
+    let job = "Run this one PowerShell command and nothing else: 1..300 | % { Set-Content tick.txt $_; Start-Sleep 1 }";
+    let begun = std::time::Instant::now();
+    let done = agent::work(&agent::ready().unwrap(), &dir, job, &|| {
+        mark.is_file() || begun.elapsed().as_secs() > 120
+    });
+    assert_eq!(done, Err("stopped by you".into()));
+    assert!(mark.is_file(), "it never began");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let at = std::fs::read_to_string(&mark).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), at, "it still runs");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

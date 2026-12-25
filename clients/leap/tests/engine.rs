@@ -55,6 +55,9 @@ impl Ui for Say {
         let _ = self.1.send(q.what.clone());
         self.0
     }
+    fn code(&mut self, job: &str) -> Result<String, String> {
+        Ok(format!("job: {job}"))
+    }
 }
 
 struct Ran {
@@ -400,6 +403,15 @@ fn long_text_is_pasted_and_typed_only_where_pasting_is_not_safe() {
     );
     let (_, did) = desk(&["type \"short\"\n", "done \"ok\"\n"], Answer::Yes);
     assert!(!did.iter().any(|d| d.starts_with("paste")));
+}
+
+#[test]
+fn a_coding_job_goes_to_the_agent_and_ends_the_task() {
+    let (r, _) = desk(&["code \"make a \\\"case\\\"\"\nclick 1 1\n"], Answer::Yes);
+    assert!(r.desk.posted.borrow().is_empty());
+    assert_eq!(r.outcome, Ok("done: job: make a \"case\"".to_string()));
+    let (r, _) = desk(&["code \"\"\n", "done \"no\"\n"], Answer::Yes);
+    assert!(r.prompts[1].contains("Not run: code"), "{}", r.prompts[1]);
 }
 
 #[test]

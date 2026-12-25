@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 
 let now;
 let busy = false;
+let coding = false;
 let steps = 0;
 
 const show = (id, on = true) => ($(id).hidden = !on);
@@ -18,13 +19,14 @@ function say(text, bad = false) {
 const idle = () => {
   $("mic").classList.toggle("awake", now.always && now.awake);
   if (!now.agreed) say("");
+  else if (coding) say("Codex is still working");
   else if (!now.always) say("Hold right Ctrl and speak");
   else say(now.awake ? "I\u2019m listening. Say \u201cLeap\u201d to pause" : "Say \u201cLeap\u201d to start talking");
 };
 
 function working(on) {
   busy = on;
-  show("halt", on);
+  show("halt", on || coding);
   show("mode", !on);
   $("gear").disabled = on;
   $("mic").disabled = on || !now.agreed || now.always;
@@ -165,6 +167,13 @@ listen("voice", ({ payload: v }) => {
     idle();
   }
   if (v.task && busy) say(`Next: ${v.task}`);
+});
+
+listen("coding", ({ payload }) => {
+  coding = payload.on;
+  working(busy);
+  if (!coding) answer(payload.text);
+  if (!coding && !busy) idle();
 });
 
 listen("begin", ({ payload }) => {

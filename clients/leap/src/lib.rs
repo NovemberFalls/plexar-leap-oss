@@ -1,6 +1,7 @@
 //! Plexar Leap: the whole agent in one Windows process. The client crates
 //! capture, read and act; this crate plans and decides what needs the user's yes. They talk over an in-memory transport.
 
+pub mod agent;
 pub mod api;
 pub mod board;
 pub mod canvas;

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use leap_core::consent::{Gate, default_path};
 use leap_core::protocol::Mode;
+use plexar_leap::agent;
 use plexar_leap::engine::{Answer, Question, Ui};
 use plexar_leap::errors::{self, Noted, Record};
 use plexar_leap::keys;
@@ -52,6 +53,8 @@ enum Do {
     Warm,
     /// A request, and the value of `stops` when it was made.
     Task(String, usize),
+    /// A coding agent finished: the job and how it ended.
+    Made(String, String),
 }
 
 struct Leap {
@@ -69,6 +72,10 @@ struct Leap {
     jobs: AtomicUsize,
     /// How often the user stopped: requests made before that are dropped.
     stops: AtomicUsize,
+    /// A coding agent is working.
+    coding: AtomicBool,
+    /// It has to stop.
+    halt: Arc<AtomicBool>,
     planner: Mutex<String>,
     /// Show how Leap works when it starts.
     guide: AtomicBool,
@@ -88,7 +95,11 @@ impl Leap {
     fn in_use(&self) -> bool {
         // A card left open, such as the first question, must not hold updates back.
         let reading = lock(&self.open).is_some_and(|since| since.elapsed() < READING);
-        reading || self.busy() || [&self.awake, &self.held].iter().any(|f| f.load(Ordering::SeqCst))
+        reading
+            || self.busy()
+            || [&self.awake, &self.held, &self.coding]
+                .iter()
+                .any(|f| f.load(Ordering::SeqCst))
     }
 
     /// Keep what happened with the last request. Ok: what to say about it.
@@ -116,6 +127,12 @@ impl Leap {
             _ => return None,
         };
         Some(self.log_error(remark))
+    }
+
+    /// The user said stop: that is also for the coding agent.
+    fn halt(&self) {
+        self.halt.store(true, Ordering::SeqCst);
+        self.stop();
     }
 
     fn stop(&self) {
@@ -292,7 +309,7 @@ fn start(task: String, leap: &Leap) -> Result<(), String> {
 
 #[tauri::command]
 fn stop(leap: State<Leap>) {
-    leap.stop();
+    leap.halt();
 }
 
 /// The page is this tall now. The bar stays where it is and grows downward.
@@ -306,10 +323,11 @@ fn fit(height: f64, window: WebviewWindow) -> Result<(), String> {
 /// Stop the task first, so no key or mouse button stays down.
 #[tauri::command]
 fn quit(app: AppHandle, leap: State<Leap>) {
-    leap.stop();
+    leap.halt();
     std::thread::spawn(move || {
         let until = Instant::now() + Duration::from_secs(2);
-        while app.state::<Leap>().busy() && Instant::now() < until {
+        let leap = app.state::<Leap>();
+        while (leap.busy() || leap.coding.load(Ordering::SeqCst)) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
         app.exit(0);
@@ -409,8 +427,8 @@ fn hear(
             tell(json!({ "logged": done? }));
             return Ok(None);
         }
-        if leap.busy() && voice::is_stop(&said) {
-            leap.stop();
+        if (leap.busy() || on(&leap.coding)) && voice::is_stop(&said) {
+            leap.halt();
             return Ok(None);
         }
         let turn = |awake: bool| {
@@ -485,6 +503,44 @@ impl Ui for Bar {
             Answer::Yes
         }
     }
+
+    fn code(&mut self, job: &str) -> Result<String, String> {
+        let exe = agent::ready()?;
+        let leap = self.0.state::<Leap>();
+        if leap.coding.swap(true, Ordering::SeqCst) {
+            return Err("the coding agent is still busy with the last job".into());
+        }
+        let dir = match agent::root().and_then(|r| agent::folder(&r, job)) {
+            Ok(dir) => dir,
+            Err(e) => {
+                leap.coding.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
+        };
+        leap.halt.store(false, Ordering::SeqCst);
+        let _ = self.0.emit("coding", json!({ "on": true }));
+        let (app, job, at) = (self.0.clone(), job.to_string(), dir.display().to_string());
+        std::thread::spawn(move || {
+            let leap = app.state::<Leap>();
+            let done = agent::work(&exe, &dir, &job, &|| leap.halt.load(Ordering::SeqCst));
+            leap.coding.store(false, Ordering::SeqCst);
+            let ok = done.is_ok();
+            let text = done.unwrap_or_else(|e| format!("The coding agent: {e}"));
+            if ok {
+                let _ = explore(dir.as_os_str());
+            }
+            let _ = leap
+                .work
+                .send(Do::Made(job, format!("{text} (folder: {})", dir.display())));
+            let _ = app.emit(
+                "coding",
+                json!({ "on": false, "text": format!("{text}\n\n{}", dir.display()) }),
+            );
+        });
+        Ok(format!(
+            "Codex is working on it in {at}. I will tell you when it is ready"
+        ))
+    }
 }
 
 fn work(app: &AppHandle, jobs: &Receiver<Do>) {
@@ -494,6 +550,13 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
     let mut recent: VecDeque<(String, String)> = VecDeque::new();
     for job in jobs {
         let leap = app.state::<Leap>();
+        if let Do::Made(job, end) = job {
+            recent.push_back((job, end));
+            if recent.len() > 6 {
+                recent.pop_front();
+            }
+            continue;
+        }
         let mut said = String::new();
         if let Do::Task(task, stops) = &job {
             // In this order, so a stop in between is not lost.
@@ -553,6 +616,9 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
             Err(e) => (false, e),
         };
         if !ok && text.starts_with("stopped") {
+            if text == "stopped by you" {
+                leap.halt();
+            }
             leap.stop(); // Esc or the user's own mouse: what waits is dropped too
         }
         lock(&leap.last).end.clone_from(&text);
@@ -597,6 +663,8 @@ fn main() {
             stop: Arc::default(),
             jobs: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
+            coding: AtomicBool::new(false),
+            halt: Arc::default(),
             planner: Mutex::new(
                 // LEAP_PLANNER=demo runs the whole app offline, for tests.
                 std::env::var("LEAP_PLANNER")

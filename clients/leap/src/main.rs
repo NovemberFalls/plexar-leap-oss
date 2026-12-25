@@ -11,9 +11,9 @@ use std::time::Duration;
 use leap_core::consent::Gate;
 use leap_core::protocol::Mode;
 use plexar_leap::engine::{Answer, Question, Ui};
-use plexar_leap::planner;
 use plexar_leap::quick::{self, First};
 use plexar_leap::run::{Job, run};
+use plexar_leap::{agent, planner};
 
 const USAGE: &str =
     "usage: leap [--task TEXT] [--app NAME] [--mode drive|background|dry-run] [--planner SPEC] [--yes] [--fake]
@@ -117,6 +117,13 @@ impl Ui for Terminal {
             }
         }
         Answer::No
+    }
+
+    fn code(&mut self, job: &str) -> Result<String, String> {
+        let exe = agent::ready()?;
+        let dir = agent::folder(&agent::root()?, job)?;
+        println!("a coding agent works in {}: {job}", dir.display());
+        agent::work(&exe, &dir, job, &|| false)
     }
 }
 
