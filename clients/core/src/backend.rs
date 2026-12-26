@@ -16,6 +16,15 @@ pub struct Frame {
     pub owner: Option<TargetBinding>,
 }
 
+/// Pixels as captured: packed rows, `depth` bytes each. The order of the colors is the backend's.
+#[derive(Debug, Clone)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub depth: usize,
+    pub data: Vec<u8>,
+}
+
 /// `Accessibility::act` with `Insert`: the field refuses text set from outside,
 /// as web pages do on Linux. In drive mode it is focused and typed into instead.
 pub const NOT_TAKEN: &str = "bad_command: the field did not take the text";
@@ -48,6 +57,10 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// The same as a full screen `grab`, not scaled and not encoded: for looking many times a second.
+    fn pixels(&mut self, _display: u32, _plan: &CapturePlan) -> Result<Pixels, String> {
+        Err("this system cannot look fast enough".into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

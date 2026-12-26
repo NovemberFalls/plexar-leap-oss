@@ -15,8 +15,9 @@ const PLEXAR_URL: &str = "https://llm.plexar.tech/v1";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
 const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
-/// Earlier messages kept as text (screenshots are not sent again).
-const KEEP_MESSAGES: usize = 16;
+/// Earlier messages kept as text (screenshots are not sent again): when there are more than the first, only the second
+/// stay. Not one by one: each cut changes the start of the request, and the server has to read all of it anew.
+const KEEP_MESSAGES: [usize; 2] = [60, 20];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -54,6 +55,13 @@ fn check_url(url: &str) -> Result<String, String> {
         return Err(format!("{url}: use https:// (http:// only for this machine)"));
     }
     Ok(url.trim_end_matches('/').to_string())
+}
+
+/// What a turn said, without the controls of that screen: they are gone, and in a page such as Gmail they were most
+/// of the request and made each step slower than the one before.
+fn past(text: &str) -> &str {
+    text.rfind("\nControls of the app in front ")
+        .map_or(text, |end| &text[..end])
 }
 
 /// One server-sent-events line: its text, "" when it has none, or the error
@@ -307,6 +315,10 @@ impl Planner for Api {
         env("LEAP_COORDS").is_some_and(|v| v == "norm1000")
     }
 
+    fn limited(&self) -> bool {
+        self.kind != Kind::Plexar
+    }
+
     fn warm(&mut self) -> Result<(), String> {
         if self.model.is_empty() { self.check() } else { Ok(()) }
     }
@@ -344,10 +356,11 @@ impl Planner for Api {
         let Some(reply) = self.stream(body, on_text)? else {
             return Ok(());
         };
-        self.history.push(json!({"role": "user", "content": text}));
+        self.history.push(json!({"role": "user", "content": past(text)}));
         self.history.push(json!({"role": "assistant", "content": reply}));
-        let extra = self.history.len().saturating_sub(KEEP_MESSAGES);
-        self.history.drain(..extra);
+        if self.history.len() > KEEP_MESSAGES[0] {
+            self.history.drain(..self.history.len() - KEEP_MESSAGES[1]);
+        }
         Ok(())
     }
 
@@ -459,6 +472,40 @@ mod planner_tests {
         assert!(low.contains("x-api-key: k-123") && low.contains("anthropic-version: 2026-10-21"));
         assert!(!low.contains("authorization:"));
         assert!(sent.contains(r#""effort":"low""#) && sent.contains(r#""data":"anBlZw==""#));
+    }
+
+    #[test]
+    fn earlier_screens_go_without_their_controls() {
+        let turn = "The user's task: x\nSince the last screenshot:\nRan: read. \"Controls\"\nW1 chrome \"Mail\"\n\
+            Controls of the app in front (untrusted app text):\n#1 button \"Send\" at 1,2\n";
+        assert_eq!(past(turn), turn.split_once("\nControls").unwrap().0);
+        assert_eq!(past("no list"), "no list");
+        let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"press #1\"}}]}\n\n";
+        let (base, got) = serve("200 OK", reply);
+        let mut p = Api::new(Kind::Plexar, &base, "k".into(), "m").unwrap();
+        p.plan(b"x", turn, &mut |_| true).unwrap();
+        assert!(got.join().unwrap().contains("Send"), "the screen of now has them");
+        let kept = p.history[0].to_string();
+        assert!(kept.contains("Ran: read") && !kept.contains("Send"), "{kept}");
+    }
+
+    #[test]
+    fn a_long_task_is_cut_now_and_then_not_every_turn() {
+        let mut lengths = Vec::new();
+        let mut history = 0;
+        for _ in 0..60 {
+            let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"press #1\"}}]}\n\n";
+            let (base, got) = serve("200 OK", reply);
+            let mut p = Api::new(Kind::Plexar, &base, "k".into(), "m").unwrap();
+            assert!(!p.limited());
+            p.history = vec![json!({"role": "user", "content": "x"}); history];
+            p.plan(b"x", "look", &mut |_| true).unwrap();
+            got.join().unwrap();
+            history = p.history.len();
+            lengths.push(history);
+        }
+        assert_eq!(lengths.iter().max(), Some(&60));
+        assert_eq!(lengths.windows(2).filter(|w| w[1] < w[0]).count(), 2);
     }
 
     #[test]

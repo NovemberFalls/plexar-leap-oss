@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use leap_core::media;
@@ -24,11 +24,13 @@ use crate::floor::{self, Floor, Verdict};
 use crate::lines::{commands, pieces};
 use crate::notes;
 use crate::planner::Planner;
+use crate::play::{self, Order, Reply};
 
+/// Only for a planner that is `limited`.
 const MAX_TURNS: u32 = 25;
 /// Enough for a drawing; the planner is told to write few lines otherwise.
 const MAX_LINES: usize = 60;
-/// The same click this often in one task: tell the planner, then give up.
+/// The same click this often in one task: tell the planner, then (when it is `limited`) give up.
 const SAME: [u32; 2] = [4, 15];
 /// Give up after this many turns that changed nothing on screen.
 const MAX_IDLE_TURNS: u32 = 4;
@@ -50,6 +52,9 @@ pub struct Shared {
     pub want_frame: Arc<AtomicBool>,
     /// That frame, and its element table if there is one, has been sent.
     pub sent: Arc<AtomicBool>,
+    /// A game the client loop must play now, and how it went.
+    pub play: Arc<Mutex<Option<Order>>>,
+    pub played: Arc<Mutex<Option<Result<Reply, String>>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,6 +134,10 @@ pub struct Engine<U: Ui> {
     allow_unnamed: bool,
     /// The folder with the user's notes about apps.
     pub notes: Option<PathBuf>,
+    /// The planner of this task costs something for each turn.
+    limited: bool,
+    /// How long the last look at the screen took.
+    looked: Duration,
     /// How often each click was made in this task.
     clicks: HashMap<String, u32>,
     /// Something ran in this task, or the planner was told that nothing did.
@@ -162,6 +171,8 @@ impl<U: Ui> Engine<U> {
             floor: Floor::default(),
             allow_unnamed: false,
             notes: notes::home(),
+            limited: true,
+            looked: Duration::ZERO,
             clicks: HashMap::new(),
             acted: false,
             result: None,
@@ -304,13 +315,12 @@ impl<U: Ui> Engine<U> {
 
     fn table_text(&self) -> String {
         let mut out = String::new();
-        for e in &self.look.elements {
-            let name = [&e.title, &e.label, &e.placeholder, &e.help]
-                .into_iter()
-                .flatten()
-                .find(|s| !s.trim().is_empty());
+        for (i, e) in self.look.elements.iter().enumerate() {
             let Some(n) = e.n else { continue };
-            out.push_str(&format!("#{n} {} {:?}", e.role, clip(name.map_or("", |s| s), 80)));
+            if said_already(&self.look.elements, i) {
+                continue;
+            }
+            out.push_str(&format!("#{n} {} {:?}", e.role, clip(name(e), 80)));
             if let Some(v) = e.value.as_deref().filter(|v| !v.is_empty()) {
                 out.push_str(&format!(" value={:?}", clip(v, 200)));
             }
@@ -384,6 +394,7 @@ impl<U: Ui> Engine<U> {
     pub fn run(&mut self, planner: &mut dyn Planner, task: &str) -> Result<String, String> {
         planner.new_task();
         self.allow_unnamed = false;
+        self.limited = planner.limited();
         self.clicks.clear();
         self.acted = false;
         self.taken_over = false;
@@ -391,8 +402,13 @@ impl<U: Ui> Engine<U> {
         self.refocus()?;
         let mut notes: Vec<String> = Vec::new();
         let mut idle = 0;
+        let begun = Instant::now();
         self.frame()?;
-        for turn in 1..=MAX_TURNS {
+        self.looked = begun.elapsed();
+        for turn in 1u32.. {
+            if self.limited && turn > MAX_TURNS {
+                break;
+            }
             let mut text = if turn == 1 {
                 format!("NEW TASK from the user: {task}\n")
             } else {
@@ -444,7 +460,9 @@ impl<U: Ui> Engine<U> {
             }
             self.acted |= log.ran > 0;
             notes = log.notes;
+            let begun = Instant::now();
             self.settled_frame()?;
+            self.looked = begun.elapsed();
             if (&self.look.jpeg, &self.look.elements) == (&before.0, &before.1) {
                 idle += 1;
                 notes.push("The screen did not change.".into());
@@ -511,7 +529,8 @@ impl<U: Ui> Engine<U> {
             self.ui.line(format!("  {n}"));
         }
         self.ui.line(format!(
-            "  ({} ms to first word, {} ms for the turn)",
+            "  ({} ms to look, {} ms to first word, {} ms for the turn)",
+            self.looked.as_millis(),
             first.unwrap_or_default().as_millis(),
             begun.elapsed().as_millis()
         ));
@@ -557,6 +576,10 @@ impl<U: Ui> Engine<U> {
             self.code(t, job, log);
             return Ok(());
         }
+        let frame = self.look.size.map(f64::from);
+        if let Some(job) = play::parse(t, size, frame, self.look.seq) {
+            return self.play(t, job, log);
+        }
         match board::expand(t) {
             Some(Ok(lines)) => {
                 for l in lines {
@@ -583,6 +606,89 @@ impl<U: Ui> Engine<U> {
             }
         }
         Ok(())
+    }
+
+    /// The client loop plays; here the rules are checked first, and the planner is told how it went.
+    fn play(&mut self, line: &str, job: Result<play::Job, String>, log: &mut TurnLog) -> Result<(), String> {
+        if self.over(log) {
+            return Ok(());
+        }
+        let found = match job {
+            Ok(_) if self.mode != Mode::Drive => Err("only when Leap may use the mouse".into()),
+            Ok(_) if log.moved => Err("look at the new screenshot first".into()),
+            Ok(j) => match self.order(Order::Find(j.clone(), self.look.size.map(f64::from)))? {
+                Ok(Reply::Area(a)) if self.leap_is_in(a) => {
+                    Err("Leap's own window, black in the screenshot, is over the game: move the app's window".into())
+                }
+                Ok(Reply::Area(a)) => Ok((j, a)),
+                Ok(Reply::Over(e)) | Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        let (job, area) = match found {
+            Ok(found) => found,
+            Err(e) => {
+                log.notes.push(format!("Not run: {line} ({e})"));
+                log.skip = true;
+                return Ok(());
+            }
+        };
+        // Everything in the area can get a click: one yes for what is risky there.
+        let [x1, y1, x2, y2] = area;
+        let risky = (self.look.elements.iter())
+            .filter(|e| {
+                let (x, y) = ((e.x + e.w / 2) as f64, (e.y + e.h / 2) as f64);
+                x > x1 && x < x2 && y > y1 && y < y2
+            })
+            .find_map(|e| self.floor.risky(e));
+        if let Some(why) = risky
+            && !self.allowed(
+                line,
+                &format!("clicks by itself in an area where it also {why}"),
+                false,
+                log,
+            )?
+        {
+            return Ok(());
+        }
+        let out = self.order(Order::Play(job, area))?;
+        log.ran += 1;
+        log.unseen = true;
+        log.skip = true;
+        if self.stopped() || self.taken_over {
+            log.end = Some("stopped: you took over the mouse or keyboard".into());
+            return Ok(());
+        }
+        let how = match out {
+            Ok(Reply::Area(_)) => format!("Failed: {line}"),
+            Ok(Reply::Over(how)) => {
+                format!("Ran: {line}: {how}. The new screenshot shows the score, or that the game goes on.")
+            }
+            Err(e) => format!("Failed: {line} ({e})"),
+        };
+        self.ui.line(format!("  {how}"));
+        log.notes.push(how);
+        Ok(())
+    }
+
+    /// Have the client loop do it, and wait.
+    fn order(&mut self, order: Order) -> Result<Result<Reply, String>, String> {
+        self.shared.played.lock().unwrap().take();
+        *self.shared.play.lock().unwrap() = Some(order);
+        loop {
+            if let Some(out) = self.shared.played.lock().unwrap().take() {
+                return Ok(out);
+            }
+            // Fails when the client is gone.
+            self.pump(Duration::from_millis(5))?;
+        }
+    }
+
+    fn leap_is_in(&self, [x1, y1, x2, y2]: [f64; 4]) -> bool {
+        let Some(d) = &self.desktop else { return false };
+        let [w, h] = self.look.size.map(f64::from);
+        let at = |a: f64, b: f64, i: u32| a + (b - a) * f64::from(i) / 20.0;
+        (0..=20).any(|i| (0..=20).any(|j| d.is_leap(self.look.view, at(x1, x2, i) / w, at(y1, y2, j) / h)))
     }
 
     /// The planner decided on a picture of another window than the one its keys and clicks would reach.
@@ -1036,7 +1142,7 @@ impl<U: Ui> Engine<U> {
                 "You did {what} {times} times in this task. Do not repeat it: go on with the task, or do it another way."
             ));
         }
-        if *times >= SAME[1] {
+        if self.limited && *times >= SAME[1] {
             log.end = Some(format!("stuck: did the same thing {times} times"));
         }
     }
@@ -1096,6 +1202,32 @@ impl<U: Ui> Engine<U> {
     }
 }
 
+fn name(e: &AxElement) -> &str {
+    let names = [&e.title, &e.label, &e.placeholder, &e.help];
+    names
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+        .map_or("", |s| s)
+}
+
+/// The planner learns nothing from this one: it has no name, or a control in the same line has it too. A web page lists
+/// a mail as a row, cells, a link and a checkbox with the same words, and every word of the list costs time.
+fn said_already(all: &[AxElement], i: usize) -> bool {
+    let e = &all[i];
+    let dull = |e: &AxElement| matches!(e.role.as_str(), "cell" | "row" | "text" | "image");
+    if !dull(e) || e.value.as_deref().is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let words = name(e).trim();
+    let line = |e: &AxElement| e.y + e.h / 2;
+    // Two short cells alike can be two numbers of a table.
+    let long = words.chars().count() > 40;
+    words.is_empty()
+        || (all.iter().enumerate())
+            .any(|(j, o)| (!dull(o) || (long && j < i)) && line(o).abs_diff(line(e)) <= 6 && name(o).trim() == words)
+}
+
 /// The width and the pixels of a frame. None when it cannot be read: the canvas is only a help.
 #[cfg(windows)]
 fn pixels(jpeg: &[u8]) -> Option<(usize, Vec<u8>)> {
@@ -1128,4 +1260,36 @@ fn shown(raw: &str) -> String {
 
 fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_control_says_is_not_said_again() {
+        let e = |role: &str, title: &str, y| AxElement {
+            role: role.into(),
+            title: Some(title.into()),
+            y,
+            h: 20,
+            ..Default::default()
+        };
+        let mail = "unread, Reddit, somebody replied to your comment, 3:00 PM";
+        let mut all = vec![
+            e("cell", mail, 100),
+            e("cell", mail, 101),
+            e("cell", mail, 130),
+            e("cell", "Inbox", 100),
+            e("link", "Inbox", 103),
+            e("button", "", 100),
+            e("cell", " ", 100),
+            e("cell", "12", 200),
+            e("cell", "12", 200),
+            e("cell", "", 200),
+        ];
+        all[9].value = Some("7".into());
+        let gone: Vec<usize> = (0..all.len()).filter(|&i| said_already(&all, i)).collect();
+        assert_eq!(gone, [1, 3, 6]);
+    }
 }

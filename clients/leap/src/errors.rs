@@ -70,6 +70,9 @@ impl Planner for Noted<'_> {
     fn recipient(&self) -> Option<String> {
         self.planner.recipient()
     }
+    fn limited(&self) -> bool {
+        self.planner.limited()
+    }
     fn grid(&self) -> bool {
         self.planner.grid()
     }

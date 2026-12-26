@@ -232,6 +232,23 @@ pub fn is_thanks(said: &str) -> bool {
     done && (text == "close the answer" || words.iter().all(|w| POLITE.contains(w)))
 }
 
+/// "Close it", "read it aloud": said to an answer that is shown or offered, not to the computer.
+pub fn to_answer(said: &str, shown: bool) -> Option<&'static str> {
+    let said = called(said).1.to_lowercase();
+    let words: Vec<_> = (said.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty() && !matches!(*w, "please" | "now" | "ok" | "okay"))
+        .collect();
+    let what = match words.join(" ").as_str() {
+        "close" | "close it" | "close that" | "close this" | "close the answer" | "close the message"
+        | "close the text" | "dismiss" | "hide it" | "never mind" => "close",
+        "quiet" | "be quiet" | "stop talking" | "stop reading" | "silence" => "quiet",
+        "read it" | "read it aloud" | "read it to me" | "read the answer" => "read",
+        "show it" | "show me" | "show the answer" => "show",
+        _ => return None,
+    };
+    shown.then_some(what)
+}
+
 /// "Stop", said while Leap works.
 pub fn is_stop(said: &str) -> bool {
     let words = request(said).unwrap_or("").to_lowercase();

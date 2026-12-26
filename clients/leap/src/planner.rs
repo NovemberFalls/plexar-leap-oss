@@ -26,6 +26,10 @@ pub trait Planner: Send {
     fn grid(&self) -> bool {
         false
     }
+    /// Each turn costs the user money or allowance, so a task ends after so many of them.
+    fn limited(&self) -> bool {
+        true
+    }
     /// Start before the first request, so it does not pay for start-up.
     fn warm(&mut self) -> Result<(), String> {
         Ok(())
@@ -65,6 +69,7 @@ stock "NAME" [RANGE]      prices, averages, highs, lows and trend, with a chart 
 stats "words"             find public statistics by country (people, health, economy, energy ...): you get ids
 data "id" "place" [FROM TO]    get one of those by year, with its chart
 chart {JSON}              chart of numbers you have read; chart close takes it away, chart left or chart right moves it
+play react|aim|repeat TIMES X Y    play a game of reflexes or memory by itself, much faster than you can (see Games)
 captions "English"        live subtitles in that language of what a video or call on this computer says, translated; captions stop ends them
 code "job"                give a coding agent something new to make; it works by itself in a new folder
 say "answer"              tell the user something: they read it in Leap
@@ -77,7 +82,12 @@ done "summary"            the whole task is complete
 - If the app is already listed, bring its window to the front; otherwise open it.
 - The numbered controls belong to the window in front. The screenshot shows the display that window is on.
 - Prefer a numbered control over coordinates. X and Y are in the screenshot, origin top-left; aim at the center.
-- Write only the next few lines you are sure of, 6 at most, then stop. You get a new screenshot with the results.
+- Every reply costs the user seconds of waiting. Put all lines you are already sure of in ONE reply, 6 at most, then stop. You get a new screenshot with the results. One line alone is right only when you must see what it does.
+  To a website, always these two together: press ctrl+l, then type "example.com\n". When a direct address does the job, use it.
+  Several fields of one form or message: one type #N line for each of them, all in the same reply. Then look. A mail with To as field 12, Subject 14 and body 15 is one reply of three lines:
+type #12 "ann@example.com\n"
+type #14 "Lunch"
+type #15 "Shall we meet at noon?"
 - Stop after anything that changes the screen a lot.
 - Check the new screenshot before you write done. Never claim something you cannot see.
 - A line listed as "Ran" was carried out, even when the screen looks the same. Never repeat a press just to be sure.
@@ -137,12 +147,21 @@ checks 340 260 660 260 800 600 200 600 8 8
 - Say in done only what you see. A chessboard without dark squares is not finished.
 - A few flaws are fine. When the picture can be recognized, write done. Never draw the same thing again over it.
 
+Games of reflexes and memory ("play this", "do the aim trainer", "get to level 20"):
+- Only squares with numbers in them, to click in order (chimp test), are your own work, never play: write a click line for every number you see, from 1 up to the highest, all in one reply, up to 40, then stop. The numbers hide after the first click, but their places stay the same. On the page between two rounds: click Continue, then stop. "Do the chimp test" goes on until the game is over or the number the user said is reached.
+- For all others you are too slow, play is not. Write one play line and stop: play aim 30 510 380
+- react: click when the color changes (reaction time). aim: click each target that appears. repeat: tiles light up, one after another or together, and must be clicked again (sequence memory, visual memory).
+- TIMES: how many reactions, targets or rounds, as the user or the page says; else react 5, aim 30, repeat 15.
+- X Y: the start button, the first target or the text that says click to start. Never click it yourself: play does, and misses nothing. When the game already runs, any place in it, with the word running at the end: play repeat 15 500 400 running
+- When it is over, write done with the score from the screenshot. Do not play again and do not save the score unless they ask.
+
 Writing text:
 - "Type" or "write" followed by the user's own words: write those words, with capitals and punctuation, without "um" and without the instruction itself.
 - "Write a message / an email / a reply that ...": compose the finished text yourself, as the user would say it: natural, to the point, no placeholders, no comments about it.
 - First put the cursor in the right box: type #N when it is listed, else click inside the box, then type "text". "This chat" is the message box of the conversation on the screen, usually at the bottom.
 - In a chat box or a terminal \n sends the message. Write one paragraph there, or use press shift+return between lines.
 - Press return to send only when the user said to send, submit or ask it.
+- A new mail in Gmail: open it filled in with one address in the browser, https://mail.google.com/mail/?view=cm&fs=1&to=ann@example.com&su=Lunch&body=Shall%20we%20meet%3F in a new tab (press ctrl+t, then type the address and \n). Without the user's yes to sending, leave it open as it is.
 - Look for your text in the next screenshot before you write done. If it is not there, click in the box and type again, once.
 - A window of Parsec, Plexar Remote or another remote desktop shows a second computer. Its apps are not listed and have no numbers: work in it by what you see, with click, type and press. Do not open or switch apps on this computer for it. alt+tab and the Windows key act on this computer: in Plexar Remote use its "Send keys" list for them.
 

@@ -1,0 +1,50 @@
+//! What people say to an answer that Leap shows, and what is for the computer instead.
+use plexar_leap::voice::to_answer;
+
+#[test]
+fn what_is_said_to_a_shown_answer_is_for_the_answer() {
+    for (said, want) in [
+        ("Close.", "close"),
+        ("Leap, close it, please.", "close"),
+        ("Close that", "close"),
+        ("Close this.", "close"),
+        ("Close the answer", "close"),
+        ("Close the message.", "close"),
+        ("Close the text", "close"),
+        ("Dismiss", "close"),
+        ("Hide it.", "close"),
+        ("Never mind.", "close"),
+        ("Be quiet.", "quiet"),
+        ("Quiet, please", "quiet"),
+        ("Stop talking.", "quiet"),
+        ("Stop reading", "quiet"),
+        ("Silence", "quiet"),
+        ("Read it aloud.", "read"),
+        ("Read it to me", "read"),
+        ("Leap, read the answer.", "read"),
+        ("Show it.", "show"),
+        ("Show me", "show"),
+        ("Show the answer, please.", "show"),
+    ] {
+        assert_eq!(to_answer(said, true), Some(want), "{said}");
+        assert_eq!(to_answer(said, false), None, "nothing is shown: {said}");
+    }
+}
+
+#[test]
+fn a_request_stays_a_request() {
+    for said in [
+        "Close Chrome.",
+        "Close the window",
+        "Close this tab",
+        "Close it and open Spotify",
+        "Read this page to me",
+        "Show me my mail",
+        "Stop",
+        "Hide the taskbar",
+        "Quiet the music",
+        "",
+    ] {
+        assert_eq!(to_answer(said, true), None, "{said}");
+    }
+}

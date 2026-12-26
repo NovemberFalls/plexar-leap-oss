@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use leap_core::backend::{Capture, Frame};
+use leap_core::backend::{Capture, Frame, Pixels};
 use leap_core::privacy::{CapturePlan, TargetBinding, WindowInfo, black_out};
 use leap_core::protocol::DisplayInfo;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -463,6 +463,19 @@ impl Capture for WinCapture {
         let hide = plan.hidden_after_grab(probe::password_manager_windows);
         black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
         self.encode(img, Some(target))
+    }
+
+    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<Pixels, String> {
+        let (img, rect) = self.monitor_stream(display)?;
+        let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+        let hide = plan.hidden_after_grab(probe::password_manager_windows);
+        black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
+        Ok(Pixels {
+            width: img.width,
+            height: img.height,
+            depth: 4,
+            data: img.data,
+        })
     }
 
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {

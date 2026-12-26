@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, NOT_TAKEN};
+use crate::backend::{AxAction, Backends, NOT_TAKEN, Pixels};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -424,6 +424,49 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
+    /// A part of the display that frame `seq` shows, `[x1, y1, x2, y2]` in pixels of that frame, as it is now.
+    /// Nothing is sent. Password managers are black, as in every frame.
+    pub fn look(&mut self, seq: u32, area: [f64; 4]) -> Result<Pixels, String> {
+        let CaptureScope::FullScreen { display } = self.cfg.scope else {
+            return Err("only with the whole screen in view".into());
+        };
+        let m = self.mapping(seq)?;
+        self.b.capture.refresh();
+        let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
+        let mut plan = privacy::plan_capture(&self.cfg.scope, bounds, &[]).map_err(|why| format!("{why:?}"))?;
+        let (sx, sy) = (m.region[2] / m.frame[0] as f64, m.region[3] / m.frame[1] as f64);
+        let [x1, y1, x2, y2] = area;
+        let region = [
+            m.region[0] + x1 * sx,
+            m.region[1] + y1 * sy,
+            (x2 - x1) * sx,
+            (y2 - y1) * sy,
+        ];
+        plan.region = region.map(f64::round);
+        plan.hide_password_managers = self.cfg.hide_password_managers;
+        self.b.capture.pixels(display, &plan)
+    }
+
+    /// Click there now, by the same rules as a `click` line.
+    pub fn click(&mut self, seq: u32, x: f64, y: f64) -> Result<(), String> {
+        let c = WireCommand {
+            cmd_id: "play".into(),
+            line: format!("click {} {}", x.round(), y.round()),
+            seq: Some(seq),
+            frame_seq: Some(seq),
+            mode: Some(self.cfg.mode),
+            target: None,
+            element: None,
+            confirmed: None,
+        };
+        self.run(&c).map(|_| ())
+    }
+
+    fn mapping(&self, seq: u32) -> Result<Mapping, String> {
+        let m = self.frames.iter().find(|(s, _)| *s == seq);
+        m.map(|(_, m)| *m).ok_or_else(|| "no_frame_mapping".into())
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
@@ -622,12 +665,7 @@ impl<T: Transport> Client<T> {
             return self.open(target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = self.mapping(seq)?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();

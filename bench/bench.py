@@ -172,7 +172,7 @@ def once(name, task, planner, n, port):
         stop_edge()
     else:
         close_office(task["app"], path)
-    turns = [(int(a), int(b)) for a, b in re.findall(r"\((\d+) ms to first word, (\d+) ms for the turn\)", out)]
+    turns = [(int(a), int(b)) for a, b in re.findall(r"(\d+) ms to first word, (\d+) ms for the turn\)", out)]
     (WORK / f"{name}-{n}.log").write_text(out, encoding="utf-8")
     return dict(task=name, ok=ok, seconds=round(took, 1), turns=len(turns), steps=len(re.findall(r"^  ok ", out, re.M)),
                 first_word_ms=[a for a, _ in turns], turn_ms=[b for _, b in turns], exit=code)

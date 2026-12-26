@@ -330,6 +330,14 @@ impl Floor {
         }
     }
 
+    /// Why a click on it needs a yes, by its name.
+    pub fn risky(&self, e: &AxElement) -> Option<String> {
+        match self.target(Some(e)) {
+            Verdict::Ask { why, unknown: false } if !container(e) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Call after a line ran.
     pub fn ran(&mut self, c: &Command, els: &[AxElement]) {
         self.rules.note_ran(&to_rule(c));

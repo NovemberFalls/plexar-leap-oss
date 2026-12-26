@@ -24,6 +24,7 @@ pub mod owner;
 #[cfg(windows)]
 mod paste;
 pub mod planner;
+pub mod play;
 pub mod quick;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod remind;

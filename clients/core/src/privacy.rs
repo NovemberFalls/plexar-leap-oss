@@ -506,7 +506,10 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         } else {
             None
         };
-        if let (Some(g), true) = (group, inside) {
+        // Web pages keep hidden parts as empty specks, in Gmail dozens of them: nobody can name or see one.
+        let named = [&n.title, &n.label, &n.placeholder, &n.value];
+        let speck = n.rect[2] <= 1 && n.rect[3] <= 1 && !named.into_iter().flatten().any(|t| !t.trim().is_empty());
+        if let (Some(g), true, false) = (group, inside, speck) {
             out.push((g, n, dialog.map(str::to_string)));
         }
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
@@ -778,6 +781,25 @@ mod tests {
         assert_eq!(count(&many("text", 310)), (MAX_WITH_CONTENT, true));
         let mixed = [many("text", 100), many("button", 200)].concat();
         assert_eq!(count(&mixed), (200, true), "every control, then no room for text");
+    }
+
+    #[test]
+    fn nameless_specks_take_no_room() {
+        let cells = |name, size| (0..52).map(move |_| node("cell", name, APP, [0, 0, size, size]));
+        let all: Vec<AxNode> = cells("", 1)
+            .chain(cells("", 0))
+            .chain([node("button", "Send", APP, [9, 9, 1, 1])])
+            .collect();
+        let (table, _) = element_table(&all, APP, [400, 300]);
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[0].title.as_deref(), Some("Send"));
+        assert_eq!(
+            element_table(&cells("", 20).collect::<Vec<_>>(), APP, [400, 300])
+                .0
+                .len(),
+            52,
+            "real empty cells stay"
+        );
     }
 
     #[test]

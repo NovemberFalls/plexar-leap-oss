@@ -17,6 +17,7 @@ use leap_core::{Client, ClientConfig, fakes};
 use crate::desktop::Desktop;
 use crate::engine::{Engine, Shared, Ui};
 use crate::planner::Planner;
+use crate::play::{self, Order, Reply};
 
 pub struct Job {
     pub mode: Mode,
@@ -158,6 +159,17 @@ pub fn run(
             client.pump(Duration::from_millis(4))?;
             if client.stopped() {
                 shared.stop.store(true, Ordering::Relaxed);
+            }
+            let order = shared.play.lock().unwrap().take();
+            if let Some(order) = order {
+                let app = front_app();
+                let out = match &order {
+                    Order::Find(job, frame) => play::find(&mut client, job, *frame).map(Reply::Area),
+                    Order::Play(job, area) => {
+                        play::run(&mut client, job, *area, || front_app() == app).map(Reply::Over)
+                    }
+                };
+                *shared.played.lock().unwrap() = Some(out);
             }
             if shared.want_frame.swap(false, Ordering::Relaxed) && !client.stopped() {
                 // The app being worked in may be on another display now.

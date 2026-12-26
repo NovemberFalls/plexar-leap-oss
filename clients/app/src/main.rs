@@ -91,8 +91,10 @@ struct Leap {
     /// It has to stop.
     halt: Arc<AtomicBool>,
     planner: Mutex<String>,
-    /// Read answers aloud.
-    aloud: AtomicBool,
+    /// How answers come: "aloud", "show" or "ask".
+    answers: Mutex<String>,
+    /// An answer is shown or offered in the bar.
+    answering: AtomicBool,
     /// The voice the user chose. Empty: the system's own. None: not asked yet.
     speaker: Mutex<Option<String>>,
     /// Leap's own voices, once they are here and started.
@@ -210,7 +212,7 @@ fn save(leap: &Leap) -> Result<(), String> {
     let Some(path) = settings() else { return Ok(()) };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
-    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "aloud": on(&leap.aloud), "speaker": *lock(&leap.speaker), "maker": *lock(&leap.maker) });
+    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "answers": *lock(&leap.answers), "speaker": *lock(&leap.speaker), "maker": *lock(&leap.maker) });
     std::fs::write(&path, v.to_string()).map_err(|e| format!("could not save the choice: {e}"))
 }
 
@@ -218,6 +220,16 @@ fn saved_planner() -> Option<String> {
     let v = saved();
     let p = v["planner"].as_str()?;
     PLANNERS.iter().any(|k| k.0 == p).then(|| p.to_string())
+}
+
+const ANSWERS: [&str; 3] = ["aloud", "show", "ask"];
+
+/// An older settings file has "aloud": false instead, which meant only showing answers.
+fn saved_answers(v: &Value) -> String {
+    let how = v["answers"]
+        .as_str()
+        .unwrap_or(if v["aloud"] == false { "show" } else { "aloud" });
+    (if ANSWERS.contains(&how) { how } else { "aloud" }).into()
 }
 
 /// The user already agreed to send the screen to this recipient.
@@ -244,7 +256,7 @@ fn state(leap: State<Leap>) -> Value {
         "voice": owner::known(),
         // Learning a voice and coding agents are for Windows only for now.
         "windows": cfg!(windows),
-        "aloud": leap.aloud.load(Ordering::SeqCst),
+        "answers": *lock(&leap.answers),
         "speaker": *lock(&leap.speaker),
         "speakers": speaker::VOICES.iter().map(|v| v.0).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -306,9 +318,17 @@ fn guide(show: bool, leap: State<Leap>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn aloud(on: bool, leap: State<Leap>) -> Result<(), String> {
-    leap.aloud.store(on, Ordering::SeqCst);
+fn answers(how: String, leap: State<Leap>) -> Result<(), String> {
+    if !ANSWERS.contains(&how.as_str()) {
+        return Err("no such way to answer".into());
+    }
+    *lock(&leap.answers) = how;
     save(&leap)
+}
+
+#[tauri::command]
+fn answering(on: bool, leap: State<Leap>) {
+    leap.answering.store(on, Ordering::SeqCst);
 }
 
 /// Choose who reads the answers. Empty: the system's voice.
@@ -850,6 +870,11 @@ fn hear(
             leap.halt();
             return Ok(None);
         }
+        let shown = on(&leap.answering) || !lock(&leap.panel).is_null();
+        if voice::to_answer(&said, shown).is_some() && (awake || voice::converse(&said, false) != Heard::Nothing) {
+            tell(json!({ "answer": voice::to_answer(&said, shown) }));
+            return Ok(None);
+        }
         // Without the name, a paused Leap hears nobody.
         if voice::is_thanks(&said) && (awake || voice::converse(&said, false) != Heard::Nothing) {
             tell(json!({ "thanks": true }));
@@ -914,6 +939,11 @@ fn hear(
     }
     if let Some(done) = leap.about_error(said, true) {
         tell(json!({ "logged": done? }));
+        return Ok(None);
+    }
+    let shown = on(&leap.answering) || !lock(&leap.panel).is_null();
+    if let Some(what) = voice::to_answer(said, shown) {
+        tell(json!({ "answer": what }));
         return Ok(None);
     }
     if voice::is_thanks(said) {
@@ -1192,7 +1222,8 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Leap {
             guide: AtomicBool::new(saved()["guide"] != false),
-            aloud: AtomicBool::new(saved()["aloud"] != false),
+            answers: Mutex::new(saved_answers(&saved())),
+            answering: AtomicBool::new(false),
             speaker: Mutex::new(saved()["speaker"].as_str().map(String::from)),
             mouth: Mutex::new(None),
             fetching: AtomicBool::new(false),
@@ -1233,7 +1264,8 @@ fn main() {
             show_errors,
             show_notes,
             guide,
-            aloud,
+            answers,
+            answering,
             speaker,
             parts,
             sound,

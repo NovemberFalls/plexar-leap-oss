@@ -6,6 +6,8 @@ let now;
 let busy = false;
 let coding = false;
 let steps = 0;
+let acted = false;
+let waiting = "";
 const getting = {}; // how much of each download is here
 
 const show = (id, on = true) => ($(id).hidden = !on);
@@ -33,8 +35,11 @@ function working(on) {
   $("mic").disabled = on || !now.agreed || now.always;
 }
 
+const talking = (on) => { show("silence", on); show("aloudnow", !on); };
+const answering = () => invoke("answering", { on: !$("answer").hidden || !!waiting });
+
 function card(name) {
-  name ??= now.agreed ? (now.speaker === null ? "voices" : null) : "consent";
+  name ??= now.agreed ? (now.speaker === null && now.answers === "aloud" ? "voices" : null) : "consent";
   if (name === "voices" && $("voices").hidden) voices();
   if (name !== "voices") sample.pause();
   if (!$("teach").hidden && name !== "teach") invoke("learn", { on: false });
@@ -42,6 +47,7 @@ function card(name) {
   show("answer", false);
   $("gear").ariaExpanded = String(name === "settings");
   invoke("reading", { on: !!name });
+  answering();
 }
 
 // Only voices on this computer: the others send the text to Microsoft.
@@ -64,16 +70,26 @@ function hush() {
   turn += 1;
   playing?.stop();
   speech?.cancel();
+  talking(false);
   invoke("talks", { seconds: 0 });
 }
 
-function speak(text) {
+function speak(text, force = false) {
+  if (!force && now.answers !== "aloud") return;
+  talking(true);
   const mine = turn;
   queue = queue.then(async () => {
-    if (!now.aloud || mine !== turn) return;
+    if (mine !== turn) return;
+    talking(true); // the text before this one just ended
     if (!(await own(text, mine)) && mine === turn) await system(text);
-    if (mine === turn) await invoke("talks", { seconds: 0 });
-  }).catch(() => invoke("talks", { seconds: 0 }));
+    if (mine === turn) {
+      await invoke("talks", { seconds: 0 });
+      talking(false);
+    }
+  }).catch(() => {
+    talking(false);
+    invoke("talks", { seconds: 0 });
+  });
 }
 
 async function system(text) {
@@ -149,14 +165,36 @@ async function choose(id) {
   slow = false;
 }
 
-function answer(text) {
+function answer(text, quiet = false, wait = now.answers === "ask") {
+  if (wait) {
+    waiting = waiting ? `${waiting}\n\n${text}` : text;
+    show("showanswer");
+    say("Answer ready: \u201cshow it\u201d");
+    return answering();
+  }
   const before = $("answer").hidden ? "" : `${$("said").textContent}\n\n`;
   card(null);
   $("said").textContent = before + text;
   show("answer");
   invoke("reading", { on: true });
+  answering();
   // A folder is for the eyes.
-  speak(text.split(/\n\n(?=[A-Z]:\\)/)[0]);
+  if (!quiet) speak(text.split(/\n\n(?=[A-Z]:\\)/)[0]);
+}
+
+function reveal() {
+  if (!waiting) return;
+  const text = waiting;
+  waiting = "";
+  show("showanswer", false);
+  answer(text, true, false);
+  if (!busy) idle();
+}
+
+function drop() {
+  waiting = "";
+  show("showanswer", false);
+  answering();
 }
 
 function settings(open) {
@@ -182,7 +220,7 @@ function settings(open) {
   maker.value = now.makers.includes(now.maker) ? now.maker : "";
   maker.disabled = !now.makers.length;
   show("more", !now.makers.includes("Plexar Harness"));
-  $("aloud").checked = now.aloud;
+  $("answers").value = now.answers;
   $("voicenote").textContent = now.voice ? "Always listen follows only your voice" : "Always listen follows anyone it hears";
   $("voice").textContent = now.voice ? "Forget my voice" : "Follow only me";
   $("voice").disabled = !now.agreed;
@@ -241,6 +279,9 @@ $("read").onclick = () => {
   hush();
   card(null);
 };
+$("silence").onclick = hush;
+$("aloudnow").onclick = () => speak($("said").textContent.split(/\n\n(?=[A-Z]:\\)/)[0], true);
+$("showanswer").onclick = reveal;
 $("how").onclick = guide;
 $("notes").onclick = () => invoke("show_notes").catch(fail);
 $("errors").onclick = () => invoke("show_errors").catch(fail);
@@ -265,10 +306,10 @@ $("save").onclick = async () => {
   $("save").disabled = false;
   $("save").textContent = "Save";
 };
-$("aloud").onchange = () => {
-  now.aloud = $("aloud").checked;
-  if (!now.aloud) hush();
-  invoke("aloud", { on: now.aloud }).catch(fail);
+$("answers").onchange = () => {
+  now.answers = $("answers").value;
+  if (now.answers !== "aloud") hush();
+  invoke("answers", { how: now.answers }).catch(fail);
 };
 $("changevoice").onclick = () => card("voices");
 $("speaker").onchange = $("hear").onclick = () => {
@@ -384,9 +425,19 @@ listen("voice", ({ payload: v }) => {
       hush();
       card(null);
     }
+    drop();
     invoke("close_panel").catch(fail);
     idle();
   }
+  if (v.answer === "close") {
+    hush();
+    drop();
+    card(null);
+    invoke("close_panel").catch(fail);
+  }
+  if (v.answer === "quiet") hush();
+  if (v.answer === "show" || v.answer === "read") reveal();
+  if (v.answer === "read" && !$("answer").hidden) speak($("said").textContent.split(/\n\n(?=[A-Z]:\\)/)[0], true);
   if (v.stranger) say("I only follow the voice I know");
   if (v.idle) idle();
   if (v.listen) say("Listening");
@@ -417,6 +468,8 @@ listen("install", ({ payload }) => say(payload < 100 ? `Downloading Plexar Harne
 
 listen("begin", ({ payload }) => {
   hush();
+  acted = false;
+  drop();
   settings(false);
   steps = 0;
   working(true);
@@ -427,14 +480,17 @@ listen("line", ({ payload }) => {
   if (payload.startsWith("(")) return; // timings
   if (payload.startsWith("Leap: ")) return answer(payload.slice(6));
   if (payload.startsWith("ok")) steps += 1;
+  const verb = payload.match(/^ok\s+(\w+)/)?.[1];
+  if (verb && !["read", "stock", "stats", "data", "wait"].includes(verb)) acted = true;
   say(payload.replace(/^(ok|failed|refused:)\s+/, (_, w) => (w === "ok" ? `Step ${steps}: ` : "Did not work: ")));
 });
 listen("done", ({ payload }) => {
   working(payload.more);
   say(payload.text, !payload.ok && !payload.text.startsWith("stopped"));
   // Some planners put their whole answer in done.
-  if ($("status").scrollWidth > $("status").clientWidth) answer(payload.text);
+  if ((!acted || !payload.ok) && $("status").scrollWidth > $("status").clientWidth) answer(payload.text, !payload.ok);
   else if (payload.text.startsWith("unclear: ")) speak(payload.text.slice(9));
+  if (waiting) say("Answer ready: \u201cshow it\u201d");
 });
 
 new ResizeObserver(() => invoke("fit", { height: $("bar").offsetHeight })).observe($("bar"));

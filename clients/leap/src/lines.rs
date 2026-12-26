@@ -103,6 +103,7 @@ fn is_command(line: &str) -> bool {
         "open" | "say" | "done" | "stock" | "stats" | "data" => rest.starts_with('"'),
         "chart" => rest.starts_with('{'),
         "captions" => rest.starts_with('"') || rest == "stop",
+        "play" => ["react ", "aim ", "repeat "].iter().any(|k| rest.starts_with(k)),
         "type" => rest.starts_with(['"', '#']),
         "click" | "double" | "move" | "drag" | "scroll" | "stroke" | "grid" | "checks" | "wait" => {
             rest.starts_with(|c: char| c.is_ascii_digit())

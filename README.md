@@ -91,6 +91,12 @@ Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, V
 the model that plans for you. It needs Plexar, an OpenAI key or an Anthropic key; with a key, every line is billed to it.
 Ask people in a call before you do this: in some places that is the law.
 
+## Games of reflexes and memory
+
+Open a game such as the aim trainer, reaction time, sequence memory or visual memory test and say "play this" or "get to level 20". The model only says which game it is and where it starts. Leap then watches the game's panel itself, many times a second, and clicks without asking a model.
+
+It clicks only inside that panel and stops when another window comes to the front, when you move the mouse, or with Esc twice. Do not use it where a program that plays for you is against the rules.
+
 ## Voice
 
 English only. The first start downloads a 2.4 GB speech model (Cohere Transcribe 2, Apache-2.0), pinned and checked. After
@@ -102,6 +108,8 @@ Answers are read aloud by a voice you choose in the first setup or in Settings: 
 [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0, a download of 340 MB), made on your computer, or the voice of Windows. You can turn it off. Leap does not listen while it talks:
 hold right Ctrl to interrupt it. "Volume up", "mute", "pause the music" and "next song" work at once, without a model.
 So does "remind me in ten minutes to call Sam": Windows shows the reminder, even when Leap is closed.
+
+In Settings, Answers: read them aloud, only show them, or ask first. Leap does not talk after a command that worked. While an answer is shown, "close" closes the answer and not your app, and "read it aloud" reads it. To silence Leap, click Silence or press right Ctrl: it does not listen while it talks.
 
 With Always listen on, Leap can follow only you: Settings, Follow only me, and read three sentences. It keeps 256 numbers
 that describe your voice, on your computer. This keeps the television and other people out. It is no lock: a recording of

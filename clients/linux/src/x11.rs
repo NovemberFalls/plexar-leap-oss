@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use leap_core::backend::{Capture, Frame, Input};
+use leap_core::backend::{Capture, Frame, Input, Pixels};
 use leap_core::plan::{Held, PlannedEvent};
 use leap_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo, black_out};
 use leap_core::protocol::{DisplayInfo, Mode};
@@ -637,6 +637,18 @@ impl Capture for X11Capture {
         let paint = self.paint.borrow();
         self.x
             .password_manager_windows_with(target_pid, &|frame| paint.painted(frame))
+    }
+
+    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<Pixels, String> {
+        let (mut canvas, _) = self.grab_canvas(display, plan)?;
+        let hide = plan.hidden_after_grab(|| self.password_manager_windows());
+        black_out(&mut canvas.rgb, canvas.width, canvas.height, 3, plan.region, &hide);
+        Ok(Pixels {
+            width: canvas.width,
+            height: canvas.height,
+            depth: 3,
+            data: canvas.rgb,
+        })
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {

@@ -27,7 +27,7 @@ button.solid { background: var(--solid); color: var(--on-solid); border-color: t
 button.solid:hover { opacity: 0.88; }
 #line { display: flex; align-items: center; gap: 4px; height: 32px; font-size: 13px; }
 #line button { flex: none; min-height: 28px; height: 28px; min-width: 28px; padding: 0; display: grid; place-items: center; border-color: transparent; }
-#line #halt, #line #mode { padding: 0 12px; font-size: 13px; white-space: nowrap; }
+#line #halt, #line #mode, #line #showanswer { padding: 0 12px; font-size: 13px; white-space: nowrap; }
 #line #mode { border-color: var(--edge); color: var(--text-2); }
 #mode[aria-checked="true"] { background: var(--accent); border-color: transparent; color: #0c1219; font-weight: 600; }
 @media (prefers-color-scheme: light) { #mode[aria-checked="true"] { color: #fff; } }

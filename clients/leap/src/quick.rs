@@ -235,6 +235,9 @@ impl Planner for First<'_> {
     fn recipient(&self) -> Option<String> {
         self.then.recipient()
     }
+    fn limited(&self) -> bool {
+        self.then.limited()
+    }
     fn grid(&self) -> bool {
         self.todo.is_none() && self.then.grid()
     }

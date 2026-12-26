@@ -14,6 +14,7 @@
         </button>
         <p id="status" role="status" data-tauri-drag-region></p>
         <button id="halt" class="solid" hidden>Stop</button>
+        <button id="showanswer" hidden>Show answer</button>
         <button id="mode" role="switch" aria-checked="false" title="Listen all the time, or only while you hold the key">Always listen</button>
         <button id="gear" aria-label="Settings" title="Settings" aria-expanded="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
@@ -25,7 +26,11 @@
 
       <section id="answer" class="card" aria-label="Answer" hidden>
         <p id="said" role="status" tabindex="0"></p>
-        <div class="row"><button id="read">Close</button></div>
+        <div class="row">
+          <button id="silence" hidden>Silence</button>
+          <button id="aloudnow">Read aloud</button>
+          <button id="read">Close</button>
+        </div>
       </section>
 
       <section id="offer" class="card" aria-label="Coding agent" hidden>
@@ -111,7 +116,12 @@
           <button id="voice"></button>
         </div>
         <div class="row">
-          <label class="check"><input id="aloud" type="checkbox" /> Read answers aloud</label>
+          <label class="small" for="answers">Answers</label>
+          <select id="answers">
+            <option value="aloud">Read aloud</option>
+            <option value="show">Show only</option>
+            <option value="ask">Ask first</option>
+          </select>
           <button id="changevoice"></button>
         </div>
         <p id="wrong" class="small bad" role="alert" hidden></p>
