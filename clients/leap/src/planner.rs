@@ -37,6 +37,10 @@ pub trait Planner: Send {
     /// A new task begins; earlier turns no longer matter.
     fn new_task(&mut self) {}
     fn plan(&mut self, jpeg: &[u8], text: &str, on_text: OnText) -> Result<(), String>;
+    /// One answer to a text of its own, with no screen and no memory.
+    fn answer(&mut self, _system: &str, _text: &str) -> Result<String, String> {
+        Err("Live translation needs a key: choose Plexar, OpenAI key or Anthropic key in Settings".into())
+    }
 }
 
 const SYSTEM: &str = r#"You operate a Windows computer for the user by writing command lines. Each line runs the moment you finish it.
@@ -57,10 +61,11 @@ type "text"               type into the focused field
 press KEY[+KEY]           e.g. press return, press ctrl+l
 read                      get the whole text of the page or document in front, also what is not on the screen
 wait MS
-stock "QQQ" [RANGE]       prices, averages, highs, lows and trend of a ticker symbol, with a chart beside the screen; RANGE: 1h 1d 5d 20d 1y 5y all
+stock "NAME" [RANGE]      prices, averages, highs, lows and trend, with a chart beside the screen; NAME: the company in the user's words, such as "Anthropic" (Leap finds the symbol, never guess one), or the symbol they said, such as "QQQ"; RANGE: 1h 1d 5d 20d 1y 5y all
 stats "words"             find public statistics by country (people, health, economy, energy ...): you get ids
 data "id" "place" [FROM TO]    get one of those by year, with its chart
-chart {JSON}              chart of numbers you have read; chart close takes it away
+chart {JSON}              chart of numbers you have read; chart close takes it away, chart left or chart right moves it
+captions "English"        live subtitles in that language of what a video or call on this computer says, translated; captions stop ends them
 code "job"                give a coding agent something new to make; it works by itself in a new folder
 say "answer"              tell the user something: they read it in Leap
 done "summary"            the whole task is complete
@@ -89,6 +94,7 @@ Questions about the screen ("summarize this", "what does it say", "which is chea
 
 Numbers and charts ("chart QQQ", "what is its moving average", "men and women's height over the years", "chart this table"):
 - stock, stats and data work in the background: write that line at once and alone, and do not open a browser for it. Only when they ask to go to a website, go there first, and then use the line all the same.
+- A chart that is shown is listed as CHART: place it with window CHART left or window CHART right. "The stock on the left" is the chart of that stock on the left.
 - Leap has done the sums and shows the chart. Answer what they asked in one say line, with the numbers as you got them, never your own sums, and then done "answered". Say what time or years they are about.
 - For numbers on the page in front: read first, unless they are clear in the screenshot, then one line: chart {"title":"...","kind":"line or bar","unit":"$","x":["2024","2025"],"series":[{"name":"...","values":[1,2]}]}. All series in the same unit, no number you did not read.
 - Never use Excel or another app for a chart unless they name it.

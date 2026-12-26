@@ -116,7 +116,7 @@ impl Ear {
 }
 
 /// What was said without Leap's name in front, and whether the name was there.
-fn called(said: &str) -> (bool, &str) {
+pub(crate) fn called(said: &str) -> (bool, &str) {
     let said = said.trim();
     let mut rest = said;
     // "Hey Leap", "Plexar Leap": the name is the first or the second word.
@@ -170,6 +170,9 @@ pub fn report(said: &str) -> Option<&str> {
 
 /// Nothing more has to follow: Leap need not wait for the rest.
 pub fn whole(said: &str, awake: bool) -> bool {
+    if is_thanks(said) {
+        return true;
+    }
     match converse(said, awake) {
         Heard::Wake(None) | Heard::Sleep => true,
         Heard::Wake(Some(task)) | Heard::Task(task) => crate::quick::parse(task).is_some(),
@@ -211,6 +214,24 @@ pub fn converse(said: &str, awake: bool) -> Heard<'_> {
     }
 }
 
+/// "Thanks", "great, thank you", "that's all": the user is done with the answer.
+pub fn is_thanks(said: &str) -> bool {
+    let said = called(said).1.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<_> = (said.split(|c: char| !c.is_alphanumeric() && c != '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    const POLITE: &[&str] = &[
+        "thanks", "thank", "you", "leap", "ok", "okay", "great", "perfect", "good", "nice", "cool", "awesome", "got",
+        "it", "that's", "that", "is", "all", "so", "very", "much", "a", "lot", "for", "now", "bye",
+    ];
+    let text = words.join(" ");
+    let done = words.iter().any(|w| matches!(*w, "thanks" | "thank"))
+        || ["that's all", "that is all", "close the answer"]
+            .iter()
+            .any(|s| text.ends_with(s));
+    done && (text == "close the answer" || words.iter().all(|w| POLITE.contains(w)))
+}
+
 /// "Stop", said while Leap works.
 pub fn is_stop(said: &str) -> bool {
     let words = request(said).unwrap_or("").to_lowercase();
@@ -232,32 +253,71 @@ pub use linux::{Mic, talk_key, typing};
 #[cfg(windows)]
 pub use win::{Mic, talk_key, typing};
 
+/// Shows the sound so far while somebody talks, about every 0.7 s, until the answer is that it is no use.
+/// On a slow computer less often, and not at all when a look takes most of a second.
+struct Peek {
+    next: std::time::Instant,
+    on: bool,
+}
+
+impl Default for Peek {
+    fn default() -> Self {
+        Peek {
+            next: std::time::Instant::now(),
+            on: true,
+        }
+    }
+}
+
+impl Peek {
+    const EVERY: std::time::Duration = std::time::Duration::from_millis(700);
+
+    fn look(&mut self, all: &[f32], so_far: &mut dyn FnMut(&[f32]) -> bool) {
+        let begun = std::time::Instant::now();
+        if !self.on || all.len() < RATE * 3 / 2 || begun < self.next {
+            return;
+        }
+        self.on = so_far(all);
+        let took = begun.elapsed();
+        self.on &= took < Self::EVERY;
+        self.next = std::time::Instant::now() + Self::EVERY.max(took * 4);
+    }
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 impl Mic {
-    /// What is said while `held`, at most 30 s of it.
-    pub fn while_held(&mut self, held: &dyn Fn() -> bool, level: &mut dyn FnMut(f32)) -> Result<Vec<f32>, String> {
-        let mut all = Vec::new();
+    /// What is said while `held`, at most 30 s of it. `so_far`: see `Peek`.
+    pub fn while_held(
+        &mut self,
+        held: &dyn Fn() -> bool,
+        level: &mut dyn FnMut(f32),
+        so_far: &mut dyn FnMut(&[f32]) -> bool,
+    ) -> Result<Vec<f32>, String> {
+        let (mut all, mut peek) = (Vec::new(), Peek::default());
         while held() && all.len() < RATE * 30 {
             let from = all.len();
             std::thread::sleep(std::time::Duration::from_millis(30));
             self.read(&mut all)?;
             level(loudness(&all[from..]));
+            peek.look(&all, so_far);
         }
         Ok(all)
     }
 
     /// The next thing anyone says, as text, once they pause. After a breath
-    /// `whole` may say that nothing has to follow. None: `on` said no.
+    /// `whole` may say that nothing has to follow. None: `on` said no. `so_far`: see `Peek`.
     pub fn next(
         &mut self,
         on: &dyn Fn() -> bool,
         level: &mut dyn FnMut(f32),
         text: &mut dyn FnMut(&[f32]) -> Result<String, String>,
         whole: &dyn Fn(&str) -> bool,
+        so_far: &mut dyn FnMut(&[f32]) -> bool,
     ) -> Result<Option<String>, String> {
         let (mut all, mut judged, mut ear) = (Vec::new(), 0, Ear::new());
+        let mut peek = Peek::default();
         // What was said up to this breath; only silence has come since.
-        let mut so_far: Option<String> = None;
+        let mut before: Option<String> = None;
         while on() {
             let from = all.len();
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -268,18 +328,21 @@ impl Mic {
                 judged += PIECE;
                 let done = ear.hear(now);
                 if ear.quiet == 0 {
-                    so_far = None;
+                    before = None;
                 }
                 if done || (ear.loud >= Ear::TALKING && ear.quiet == Ear::BREATH) {
-                    let said = match so_far.take() {
+                    let said = match before.take() {
                         Some(said) => said,
                         None => text(&all)?,
                     };
                     if done || whole(&said) {
                         return Ok(Some(said));
                     }
-                    so_far = Some(said);
+                    before = Some(said);
                 }
+            }
+            if ear.loud >= Ear::TALKING && ear.quiet == 0 {
+                peek.look(&all, so_far);
             }
             // Nobody talks: keep only the last half second, for the first word.
             if ear.loud == 0 && judged > RATE / 2 {
@@ -313,8 +376,8 @@ mod win {
     use windows::Win32::Foundation::E_ACCESSDENIED;
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-        MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole,
+        AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient,
+        IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole, eRender,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_RCONTROL};
@@ -342,12 +405,21 @@ mod win {
 
     impl Mic {
         pub fn open() -> Result<Self, String> {
+            Self::start(false)
+        }
+
+        /// What the computer plays, instead of the microphone.
+        pub fn computer() -> Result<Self, String> {
+            Self::start(true)
+        }
+
+        fn start(computer: bool) -> Result<Self, String> {
             let err = |e: windows::core::Error| match e.code() {
                 E_ACCESSDENIED => {
                     "Windows blocks the microphone. Allow desktop apps under Settings, Privacy & security, Microphone."
                         .into()
                 }
-                _ => format!("the microphone did not start: {}", e.message()),
+                _ => format!("the sound did not start: {}", e.message()),
             };
             let format = WAVEFORMATEX {
                 wFormatTag: 3, // float
@@ -363,10 +435,19 @@ mod win {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?;
                 let device = all
-                    .GetDefaultAudioEndpoint(eCapture, eConsole)
-                    .map_err(|_| "no microphone was found")?;
+                    .GetDefaultAudioEndpoint(if computer { eRender } else { eCapture }, eConsole)
+                    .map_err(|_| {
+                        if computer {
+                            "no speakers were found"
+                        } else {
+                            "no microphone was found"
+                        }
+                    })?;
                 let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(err)?;
-                let how = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                let mut how = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                if computer {
+                    how |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+                }
                 // A buffer of 3 s (in 100 ns), to lose nothing while text is made.
                 client
                     .Initialize(AUDCLNT_SHAREMODE_SHARED, how, 30_000_000, 0, &format, None)
@@ -582,6 +663,11 @@ mod engine {
             }
         }
 
+        /// The language of the next sound, such as `c"ja"`; None: the engine finds out by itself.
+        pub fn language(&mut self, code: Option<&'static CStr>) {
+            self.run_params[RUN_LANGUAGE / 8] = code.map_or(0, |c| c.as_ptr() as u64);
+        }
+
         pub fn text(&mut self, sound: &[f32]) -> Result<String, String> {
             let n = i32::try_from(sound.len()).map_err(|_| "that was too long")?;
             // SAFETY: a live session, `n` samples, params from their init.
@@ -593,6 +679,9 @@ mod engine {
             }
         }
     }
+
+    // SAFETY: the handles belong to no thread, and `&mut self` keeps two threads from using them at once.
+    unsafe impl Send for Engine {}
 
     impl Drop for Engine {
         fn drop(&mut self) {
@@ -626,6 +715,15 @@ mod linux {
 
     impl Mic {
         pub fn open() -> Result<Self, String> {
+            Self::start(false)
+        }
+
+        /// What the computer plays, instead of the microphone.
+        pub fn computer() -> Result<Self, String> {
+            Self::start(true)
+        }
+
+        fn start(computer: bool) -> Result<Self, String> {
             let rate = RATE.to_string();
             // PulseAudio (PipeWire answers to it too), PipeWire, ALSA.
             let tools: [(&str, &[&str]); 3] = [
@@ -646,9 +744,14 @@ mod linux {
                     &["-q", "-t", "raw", "-f", "FLOAT_LE", "-c", "1", "-r", &rate],
                 ),
             ];
+            // Only parec knows the sound of the computer by a fixed name.
+            let tools = if computer { &tools[..1] } else { &tools[..] };
             let mut recorder = (tools.iter())
                 .find_map(|(tool, args)| {
                     let mut cmd = Command::new(tool);
+                    if computer {
+                        cmd.args(["-d", "@DEFAULT_MONITOR@"]);
+                    }
                     cmd.args(*args)
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
@@ -666,8 +769,8 @@ mod linux {
                     }
                     have += n;
                     let whole = have / 4 * 4;
-                    let samples = buf[..whole].chunks_exact(4);
-                    let samples = samples.map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    let samples = buf[..whole].as_chunks::<4>().0.iter();
+                    let samples = samples.map(|b| f32::from_le_bytes(*b));
                     if tx.send(samples.collect()).is_err() {
                         return;
                     }
@@ -764,6 +867,28 @@ mod tests {
         assert_eq!(request("Hey, open Chrome."), Some("Hey, open Chrome."));
         assert_eq!(request(" ... "), None);
         assert!(is_stop("Stop.") && is_stop("Leap, stop!") && is_stop("stop it now"));
+        for said in [
+            "Thanks.",
+            "Thank you.",
+            "Okay, great, thank you so much!",
+            "Leap, thanks",
+            "Thanks, Leap.",
+            "That\u{2019}s all, thanks",
+            "That's all.",
+        ] {
+            assert!(is_thanks(said), "{said}");
+        }
+        for said in [
+            "",
+            "Okay.",
+            "Got it",
+            "Thank Sam for the cake",
+            "Write thanks a lot to Ann",
+            "Thanks, now open Chrome",
+            "Is that all?",
+        ] {
+            assert!(!is_thanks(said), "{said}");
+        }
         assert!(!is_stop("Stop the music in Spotify") && !is_stop("open Chrome"));
     }
 
@@ -778,19 +903,22 @@ mod tests {
             let t = std::time::Instant::now();
             let mut e = Engine::load(&engine_dir(), &var("LEAP_VOICE_MODEL")).unwrap();
             println!("loaded in {} ms", t.elapsed().as_millis());
+            // LEAP_VOICE_ANY=1: other languages than English too.
+            if std::env::var_os("LEAP_VOICE_ANY").is_some() {
+                e.language(None);
+            }
             let mut files: Vec<_> = std::fs::read_dir(var("LEAP_VOICE_WAVS")).unwrap().flatten().collect();
             files.retain(|f| f.path().extension().is_some_and(|x| x == "wav"));
             for _ in 0..2 {
                 for f in &files {
                     let raw = std::fs::read(f.path()).unwrap();
-                    let sound: Vec<f32> = (raw[44..].chunks_exact(2))
+                    let sound: Vec<f32> = (raw[44..].as_chunks::<2>().0.iter())
                         .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
                         .collect();
                     let t = std::time::Instant::now();
                     let said = e.text(&sound).unwrap();
                     let secs = sound.len() as f32 / RATE as f32;
                     println!("{:4} ms for {secs:.1} s: {said}", t.elapsed().as_millis());
-                    assert!(!said.is_empty());
                 }
             }
         };

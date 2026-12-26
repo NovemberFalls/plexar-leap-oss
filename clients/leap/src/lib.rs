@@ -6,9 +6,11 @@ pub mod answers;
 pub mod api;
 pub mod board;
 pub mod canvas;
+pub mod captions;
 pub mod claude;
 pub mod codex;
 pub mod desktop;
+pub mod early;
 pub mod engine;
 pub mod errors;
 pub mod fence;
@@ -26,4 +28,5 @@ pub mod quick;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod remind;
 pub mod run;
+pub mod speaker;
 pub mod voice;

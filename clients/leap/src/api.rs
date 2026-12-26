@@ -151,15 +151,22 @@ impl Api {
         })
     }
 
-    fn body(&self, jpeg: &[u8], text: &str) -> Value {
-        let image = BASE64_STANDARD.encode(jpeg);
-        let mut messages = self.history.clone();
+    fn body(&self, system: &str, jpeg: Option<&[u8]>, text: &str) -> Value {
+        let mut content = vec![json!({"type": "text", "text": text})];
+        let mut messages = Vec::new();
+        if let Some(jpeg) = jpeg {
+            messages.clone_from(&self.history);
+            let image = BASE64_STANDARD.encode(jpeg);
+            content.insert(0, if self.kind == Kind::Anthropic {
+                json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image}})
+            } else {
+                json!({"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{image}"), "detail": "high"}})
+            });
+        }
         if self.kind == Kind::Anthropic {
-            messages.push(json!({"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image}},
-                {"type": "text", "text": text}]}));
+            messages.push(json!({"role": "user", "content": content}));
             let mut body = json!({"model": self.model, "max_tokens": 4000, "stream": true, "messages": messages,
-                "system": [{"type": "text", "text": system(), "cache_control": {"type": "ephemeral"}}]});
+                "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]});
             // Haiku 4.5 has no effort setting.
             if !self.model.contains("haiku-4") {
                 body["output_config"] = json!({"effort": "low"});
@@ -172,10 +179,8 @@ impl Api {
             }
             return body;
         }
-        messages.insert(0, json!({"role": "system", "content": system()}));
-        messages.push(json!({"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{image}"), "detail": "high"}},
-            {"type": "text", "text": text}]}));
+        messages.insert(0, json!({"role": "system", "content": system}));
+        messages.push(json!({"role": "user", "content": content}));
         let mut body = json!({"model": self.model, "stream": true, "messages": messages});
         match self.kind {
             Kind::Plexar => {
@@ -189,6 +194,72 @@ impl Api {
             _ => {}
         }
         body
+    }
+}
+
+impl Api {
+    /// Send it and stream the answer. None: `on_text` gave up.
+    fn stream(&self, body: Value, on_text: OnText) -> Result<Option<String>, String> {
+        let (kind, http, key) = (self.kind, self.http.clone(), self.key.clone());
+        let base = self.base.clone();
+        let (tx, rx) = channel::<Result<String, String>>();
+        std::thread::spawn(move || {
+            let (to, req) = if kind == Kind::Anthropic {
+                let to = format!("{base}/messages");
+                let req = http
+                    .post(&to)
+                    .header("x-api-key", key)
+                    .header("anthropic-version", ANTHROPIC_VERSION);
+                (to, req)
+            } else {
+                let to = format!("{base}/chat/completions");
+                let req = http.post(&to).header("Authorization", format!("Bearer {key}"));
+                (to, req)
+            };
+            let body = match checked(
+                &to,
+                req.header("Content-Type", "application/json").send(body.to_string()),
+            ) {
+                Ok(r) => r.into_body(),
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            for line in BufReader::new(body.into_reader()).lines() {
+                let part = line.map_err(|e| e.to_string()).and_then(|l| delta(kind, &l));
+                let last = part.is_err();
+                if part.as_ref().is_ok_and(String::is_empty) {
+                    continue;
+                }
+                if tx.send(part).is_err() || last {
+                    return; // the engine gave up on this turn, or it failed
+                }
+            }
+        });
+        let deadline = Instant::now() + TURN_TIMEOUT;
+        let mut reply = String::new();
+        loop {
+            match rx.recv_timeout(TICK) {
+                Ok(t) => {
+                    let t = t?;
+                    reply.push_str(&t);
+                    if !on_text(&t) {
+                        return Ok(None);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) if !on_text("") => return Ok(None),
+                Err(RecvTimeoutError::Timeout) if Instant::now() > deadline => {
+                    return Err("the planner took too long".into());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        if reply.trim().is_empty() {
+            return Err("the model gave an empty reply".into());
+        }
+        Ok(Some(reply))
     }
 }
 
@@ -269,71 +340,22 @@ impl Planner for Api {
 
     fn plan(&mut self, jpeg: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
         self.warm()?;
-        let body = self.body(jpeg, text);
-        let (kind, http, key) = (self.kind, self.http.clone(), self.key.clone());
-        let base = self.base.clone();
-        let (tx, rx) = channel::<Result<String, String>>();
-        std::thread::spawn(move || {
-            let (to, req) = if kind == Kind::Anthropic {
-                let to = format!("{base}/messages");
-                let req = http
-                    .post(&to)
-                    .header("x-api-key", key)
-                    .header("anthropic-version", ANTHROPIC_VERSION);
-                (to, req)
-            } else {
-                let to = format!("{base}/chat/completions");
-                let req = http.post(&to).header("Authorization", format!("Bearer {key}"));
-                (to, req)
-            };
-            let body = match checked(
-                &to,
-                req.header("Content-Type", "application/json").send(body.to_string()),
-            ) {
-                Ok(r) => r.into_body(),
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return;
-                }
-            };
-            for line in BufReader::new(body.into_reader()).lines() {
-                let part = line.map_err(|e| e.to_string()).and_then(|l| delta(kind, &l));
-                let last = part.is_err();
-                if part.as_ref().is_ok_and(String::is_empty) {
-                    continue;
-                }
-                if tx.send(part).is_err() || last {
-                    return; // the engine gave up on this turn, or it failed
-                }
-            }
-        });
-        let deadline = Instant::now() + TURN_TIMEOUT;
-        let mut reply = String::new();
-        loop {
-            match rx.recv_timeout(TICK) {
-                Ok(t) => {
-                    let t = t?;
-                    reply.push_str(&t);
-                    if !on_text(&t) {
-                        return Ok(());
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) if !on_text("") => return Ok(()),
-                Err(RecvTimeoutError::Timeout) if Instant::now() > deadline => {
-                    return Err("the planner took too long".into());
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-        }
-        if reply.trim().is_empty() {
-            return Err("the model gave an empty reply".into());
-        }
+        let body = self.body(&system(), Some(jpeg), text);
+        let Some(reply) = self.stream(body, on_text)? else {
+            return Ok(());
+        };
         self.history.push(json!({"role": "user", "content": text}));
         self.history.push(json!({"role": "assistant", "content": reply}));
         let extra = self.history.len().saturating_sub(KEEP_MESSAGES);
         self.history.drain(..extra);
         Ok(())
+    }
+
+    fn answer(&mut self, system: &str, text: &str) -> Result<String, String> {
+        self.warm()?;
+        Ok(self
+            .stream(self.body(system, None, text), &mut |_| true)?
+            .unwrap_or_default())
     }
 }
 
@@ -437,6 +459,34 @@ mod planner_tests {
         assert!(low.contains("x-api-key: k-123") && low.contains("anthropic-version: 2026-10-21"));
         assert!(!low.contains("authorization:"));
         assert!(sent.contains(r#""effort":"low""#) && sent.contains(r#""data":"anBlZw==""#));
+    }
+
+    #[test]
+    fn an_answer_sends_no_screen_and_no_history() {
+        for (kind, model, reply) in [
+            (
+                Kind::OpenAi,
+                "gpt-6-luna",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+            ),
+            (
+                Kind::Anthropic,
+                "claude-haiku-5-5",
+                "data: {\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            ),
+        ] {
+            let (base, got) = serve("200 OK", reply);
+            let mut p = Api::new(kind, &base, "k-123".into(), model).unwrap();
+            p.history.push(json!({"role": "user", "content": "the bank page"}));
+            assert_eq!(p.answer("Translate.", "hola"), Ok("hello".into()));
+            let sent = got.join().unwrap();
+            assert!(sent.contains("Translate.") && sent.contains("hola"), "{sent}");
+            assert!(
+                !sent.contains("image") && !sent.contains("bank") && !sent.contains("operate"),
+                "{sent}"
+            );
+            assert_eq!(p.history.len(), 1);
+        }
     }
 
     #[test]

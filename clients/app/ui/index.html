@@ -50,6 +50,18 @@
         <div class="row"><button id="unteach">Cancel</button></div>
       </section>
 
+      <section id="voices" class="card" aria-labelledby="voices-title" hidden>
+        <h1 id="voices-title">Choose Leap&rsquo;s voice</h1>
+        <p class="small">Leap reads its answers aloud with this voice. Pick a name to hear it.</p>
+        <select id="speaker" size="9" aria-labelledby="voices-title"></select>
+        <p class="small">A download of 340 MB, once, for all of them. They speak on this computer: your answers are not sent anywhere for it.</p>
+        <div class="row">
+          <button id="notvoice"></button>
+          <button id="hear">&#9654; Play sample</button>
+          <button id="usevoice" class="solid">Use this voice</button>
+        </div>
+      </section>
+
       <section id="consent" class="card" hidden>
         <p>While a task runs, Leap sends pictures of your screen, and the text of pages and documents it reads, to <b id="who"></b> and uses your mouse and keyboard.</p>
         <p class="small">Password managers are blacked out. Press Esc twice to stop at any time.</p>
@@ -98,7 +110,10 @@
           <p id="voicenote" class="small"></p>
           <button id="voice"></button>
         </div>
-        <label id="aloudrow" class="check"><input id="aloud" type="checkbox" /> Read answers aloud</label>
+        <div class="row">
+          <label class="check"><input id="aloud" type="checkbox" /> Read answers aloud</label>
+          <button id="changevoice"></button>
+        </div>
         <p id="wrong" class="small bad" role="alert" hidden></p>
         <div class="row">
           <button id="back">Back</button>

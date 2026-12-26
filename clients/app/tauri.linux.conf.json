@@ -17,9 +17,9 @@
   },
   "bundle": {
     "targets": ["deb"],
-    "resources": { "transcribe-linux/": "transcribe/" },
+    "resources": { "transcribe-linux/": "transcribe/", "onnx-linux/": "onnx/" },
     "linux": {
-      "deb": { "depends": ["at-spi2-core", "pulseaudio-utils", "libnotify-bin", "xdg-utils", "libvulkan1"] }
+      "deb": { "depends": ["at-spi2-core", "pulseaudio-utils", "libnotify-bin", "xdg-utils", "libvulkan1", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"] }
     }
   }
 }

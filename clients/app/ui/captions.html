@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Plexar Leap subtitles</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="captions.css" />
+    <script type="module" src="captions.js"></script>
+  </head>
+  <body>
+    <main data-tauri-drag-region>
+      <div id="lines" aria-live="polite" data-tauri-drag-region></div>
+      <p id="heard" class="small" data-tauri-drag-region></p>
+      <button id="close" aria-label="Stop the subtitles" title="Stop, or say “stop translating”">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+      </button>
+    </main>
+  </body>
+</html>

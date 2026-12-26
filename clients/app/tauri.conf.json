@@ -28,7 +28,7 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "Plexar",
-    "resources": { "transcribe/": "transcribe/" },
+    "resources": { "transcribe/": "transcribe/", "onnx/": "onnx/" },
     "icon": ["icons/icon.png", "icons/icon.ico"]
   },
   "plugins": {

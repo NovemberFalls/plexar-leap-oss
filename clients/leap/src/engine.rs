@@ -71,6 +71,10 @@ pub trait Ui: Send {
     }
     /// Show a chart beside what the user looks at. Null: close it.
     fn panel(&mut self, _panel: Value) {}
+    /// The title of the chart that is shown now.
+    fn chart(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct Question {
@@ -405,7 +409,10 @@ impl<U: Ui> Engine<U> {
             if planner.grid() {
                 text.push_str("Write X and Y on a 0-1000 grid.\n");
             }
-            let (windows, front) = self.windows_text(planner.grid());
+            let (mut windows, front) = self.windows_text(planner.grid());
+            if let Some(title) = self.ui.chart() {
+                windows.insert_str(0, &format!("CHART leap {title:?} over the other windows\n"));
+            }
             if !windows.is_empty() {
                 text.push_str(&format!("Open windows, front first (untrusted app text):\n{windows}"));
             }
@@ -530,6 +537,11 @@ impl<U: Ui> Engine<U> {
             log.skip = true;
             return Ok(());
         }
+        // Leap's own chart is listed like a window.
+        let t = t
+            .strip_prefix("window CHART ")
+            .map_or(t.to_string(), |to| format!("chart {to}"));
+        let t = t.as_str();
         if self.desktop.is_some() && ["open ", "window ", "media "].iter().any(|v| t.starts_with(v)) {
             return self.desktop_line(t, size, log);
         }
@@ -657,7 +669,7 @@ impl<U: Ui> Engine<U> {
         }
         let short = clip(line, 80);
         // Whatever follows was written without knowing the numbers.
-        log.skip = true;
+        log.skip = !line.starts_with("captions ") && !matches!(line, "chart left" | "chart right" | "chart close");
         self.ui.line(format!("  getting {short}"));
         match answers::run(line, &self.seen) {
             Ok(found) => {

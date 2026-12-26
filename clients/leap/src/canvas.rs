@@ -17,7 +17,12 @@ pub fn find(bgr: &[u8], width: usize, window: [usize; 4], els: &[AxElement]) -> 
     let [x0, y0, x1, y1] = [window[0], window[1], window[2].min(width), window[3].min(height)];
     let middle = |e: &AxElement| ((e.x + e.w / 2) as usize, (e.y + e.h / 2) as usize);
     let inside = |[l, t, r, b]: [usize; 4], (x, y): (usize, usize)| x >= l && x <= r && y >= t && y <= b;
-    let mut open: Vec<bool> = bgr.chunks_exact(3).map(|p| p.iter().all(|v| *v >= WHITE)).collect();
+    let mut open: Vec<bool> = bgr
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| p.iter().all(|v| *v >= WHITE))
+        .collect();
     let mut best: Option<[usize; 4]> = None;
     let area = |[l, t, r, b]: [usize; 4]| (r - l) * (b - t);
     for y in y0..y1 {

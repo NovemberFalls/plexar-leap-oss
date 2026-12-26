@@ -27,6 +27,7 @@ pub const WM_XBUTTONDOWN: u32 = 0x020B;
 pub const WM_XBUTTONUP: u32 = 0x020C;
 pub const WM_MOUSEHWHEEL: u32 = 0x020E;
 pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_RCONTROL: u32 = 0xA3;
 
 /// What a GetMessageW return value means for a message loop: a message to
 /// dispatch (non-zero), WM_QUIT (0), or an error (-1). Treating -1 as a
@@ -70,6 +71,10 @@ pub fn counts_as_user_input(e: &UserEvent) -> bool {
 
 /// KBDLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
 pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent> {
+    // Held to talk to Leap, and it repeats: that takes nothing over. The modifier guard still sees it.
+    if vk == VK_RCONTROL {
+        return None;
+    }
     let kind = match wparam {
         WM_KEYDOWN | WM_SYSKEYDOWN => UserEventKind::KeyDown {
             escape: vk == VK_ESCAPE,
@@ -148,6 +153,7 @@ mod tests {
         assert_eq!(mouse(WM_MOUSEHWHEEL, 0, 0.0).unwrap().kind, UserEventKind::Scroll);
         assert!(mouse(0x0999, 0, 0.0).is_none());
         assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0).is_none());
+        assert!(keyboard(WM_KEYDOWN, VK_RCONTROL, 0, 0.0).is_none(), "the key to talk");
     }
 
     #[test]

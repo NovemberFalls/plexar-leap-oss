@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 /// Yahoo's own chart data. It is not a published interface: it can change or stop.
 const YAHOO: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
+const SEARCH: &str = "https://query1.finance.yahoo.com/v1/finance/search";
 const OWID: &str = "https://ourworldindata.org";
 const RANGES: [&str; 7] = ["1h", "1d", "5d", "20d", "1y", "5y", "all"];
 const MAX_SERIES: usize = 4;
@@ -23,7 +24,7 @@ pub struct Found {
 /// The line asks for numbers or a chart.
 pub fn is_line(line: &str) -> bool {
     let verb = line.split_whitespace().next().unwrap_or_default();
-    ["stock", "stats", "data", "chart"].contains(&verb)
+    ["stock", "stats", "data", "chart", "captions"].contains(&verb)
 }
 
 /// `seen` is what `read` gave in this task.
@@ -31,6 +32,19 @@ pub fn run(line: &str, seen: &str) -> Result<Found, String> {
     let (verb, rest) = line.trim().split_once(' ').ok_or("say what to get")?;
     if verb == "chart" {
         return chart(rest.trim(), seen);
+    }
+    if verb == "captions" {
+        let to = if rest.trim() == "stop" {
+            None
+        } else {
+            Some(crate::captions::language(rest.trim().trim_matches('"'))?)
+        };
+        return Ok(Found {
+            text: (to.as_ref()).map_or("The subtitles are off.".into(), |to| {
+                format!("Live subtitles in {to} are on.")
+            }),
+            panel: Some(json!({ "captions": to })),
+        });
     }
     let args = words(rest);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -43,7 +57,9 @@ pub fn run(line: &str, seen: &str) -> Result<Found, String> {
             let year = |y: &str| y.parse::<i64>().map_err(|_| "FROM and TO are years".to_string());
             data(id, place, Some((year(from)?, year(to)?)))
         }
-        ("stock", _) => Err("write stock \"QQQ\", then perhaps 1h, 1d, 5d, 20d, 1y, 5y or all".into()),
+        ("stock", _) => {
+            Err("write stock \"QQQ\" or the company's name, then perhaps 1h, 1d, 5d, 20d, 1y, 5y or all".into())
+        }
         ("stats", _) => Err("write stats \"what to look for\"".into()),
         _ => Err("write data \"id\" \"place\", then perhaps the first and last year".into()),
     }
@@ -62,7 +78,7 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
-/// Only from the two fixed addresses above.
+/// Only from the fixed addresses above.
 fn get(url: &str) -> Result<String, String> {
     let http: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
@@ -157,8 +173,28 @@ fn trend(price: f64, now: Option<f64>, before: Option<f64>) -> &'static str {
     }
 }
 
-fn stock(symbol: &str, range: &str) -> Result<Found, String> {
-    let symbol = symbol.to_uppercase();
+/// "QQQ" and "BTC-USD" are symbols; "Anthropic" is a name.
+fn is_symbol(text: &str) -> bool {
+    !text.contains(' ')
+        && text.len() <= 9
+        && text.chars().any(|c| c.is_ascii_uppercase())
+        && text.to_uppercase() == text
+}
+
+/// The symbol for a company's name, from what Yahoo's search answered.
+fn best(found: &Value) -> Option<&str> {
+    found["quotes"].as_array()?.iter().find_map(|q| q["symbol"].as_str())
+}
+
+/// `name` is a symbol, or the company as the user said it: a model that guesses the symbol gets another company.
+fn stock(name: &str, range: &str) -> Result<Found, String> {
+    let symbol = if is_symbol(name) {
+        name.to_string()
+    } else {
+        let v = get_json(&format!("{SEARCH}?q={}&quotesCount=5&newsCount=0", escape(name)))
+            .map_err(|e| format!("Yahoo Finance: {e}"))?;
+        best(&v).ok_or(format!("Yahoo Finance knows no {name:?}"))?.to_string()
+    };
     let odd = |c: char| !c.is_ascii_alphanumeric() && !"^.-=".contains(c);
     if symbol.is_empty() || symbol.len() > 15 || symbol.contains(odd) || symbol.contains("..") {
         return Err("use the ticker symbol, such as QQQ, AAPL, BTC-USD or ^GSPC".into());
@@ -456,6 +492,12 @@ fn chart(spec: &str, seen: &str) -> Result<Found, String> {
             panel: Some(Value::Null),
         });
     }
+    if let "left" | "right" = spec {
+        return Ok(Found {
+            text: format!("The chart is on the {spec}."),
+            panel: Some(json!({ "side": spec })),
+        });
+    }
     let example = r#"write it on one line: chart {"title":"Rent","kind":"bar","unit":"$","x":["2024","2025"],"series":[{"name":"Rent","values":[900,950]}]}"#;
     let v: Value = serde_json::from_str(spec).map_err(|e| format!("{e}; {example}"))?;
     let label = |v: &Value| v.as_str().map(String::from).or_else(|| Some(v.as_f64()?.to_string()));
@@ -627,12 +669,26 @@ mod tests {
         assert!(is_line("stock \"QQQ\"") && !is_line("stocks"));
     }
 
+    #[test]
+    fn a_company_is_looked_up_and_a_symbol_is_not() {
+        for symbol in ["QQQ", "BTC-USD", "^GSPC", "BRK.B"] {
+            assert!(is_symbol(symbol), "{symbol}");
+        }
+        for name in ["Anthropic", "nvidia", "Berkshire Hathaway", "S AND P 500", ""] {
+            assert!(!is_symbol(name), "{name}");
+        }
+        let v = json!({"quotes": [{"name": "a page"}, {"symbol": "ANT"}, {"symbol": "ANTD"}]});
+        assert_eq!(best(&v), Some("ANT"));
+        assert_eq!(best(&json!({})), None);
+    }
+
     /// The real sources: `cargo test -p plexar-leap --lib real_numbers -- --ignored --nocapture`
     #[test]
     #[ignore = "uses the internet"]
     fn real_numbers() {
         for line in [
             r#"stock "QQQ" 1d"#,
+            r#"stock "Anthropic""#,
             r#"stats "height men women""#,
             r#"data "mean-height-males-vs-females" "United States""#,
         ] {

@@ -17,6 +17,9 @@ It is a thin bar at the top of the screen; drag it anywhere. **Always listen** k
 listening", to pause; the microphone button is filled while Leap listens to you. Paused, everything you say without the
 name is dropped, on your computer. In a conversation Leap takes all speech it hears as meant for it, also from a TV.
 
+With Always listen on, Leap starts on "open Chrome and then ..." while you still talk. Only opening, finding and placing
+things starts early; the rest waits until you are done. With the key held, that is only apps and windows.
+
 Leap remembers the last six requests, so "it" and "again" work. What you say while it works is done next. It does what
 you asked and stops, and does nothing when the request is unclear. You see the pointer
 move to a place before Leap clicks there. The Stop button or Esc twice stops it (or saying "stop", with Always listen).
@@ -79,6 +82,15 @@ New versions do not install themselves on Linux. Not there yet: coding agents, "
 systems. Let Leap open Chrome or Chromium itself: one that was open already does not show it the buttons on a page.
 It was tested on virtual screens; tell us how it does on yours.
 
+## Live subtitles
+
+"Translate this video", "translate what they are saying", "give me live subtitles in Spanish": Leap listens to what your
+computer plays, a video or a call, and shows subtitles at the bottom of the screen, a few seconds behind the speaker. Say
+"stop translating" or close them to end it. Speech becomes text on your computer, in 14 languages: English, French, German,
+Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic. Only that text goes to
+the model that plans for you. It needs Plexar, an OpenAI key or an Anthropic key; with a key, every line is billed to it.
+Ask people in a call before you do this: in some places that is the law.
+
 ## Voice
 
 English only. The first start downloads a 2.4 GB speech model (Cohere Transcribe 2, Apache-2.0), pinned and checked. After
@@ -86,7 +98,8 @@ that, speech becomes text on your computer: no sound is saved or sent. It uses t
 memory while Leap is open, or the processor when there is none. A 4-second command took under 0.1 s on an RTX 3090,
 0.2 s on a GTX 1070 and about 0.8 s on the processor. The first start on a graphics card takes some seconds longer.
 
-Answers are read aloud by a voice that is part of Windows; turn that off in Settings. Leap does not listen while it talks:
+Answers are read aloud by a voice you choose in the first setup or in Settings: 28 English voices of
+[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0, a download of 340 MB), made on your computer, or the voice of Windows. You can turn it off. Leap does not listen while it talks:
 hold right Ctrl to interrupt it. "Volume up", "mute", "pause the music" and "next song" work at once, without a model.
 So does "remind me in ten minutes to call Sam": Windows shows the reminder, even when Leap is closed.
 
@@ -153,11 +166,12 @@ cargo test --workspace                               # one test measures time: r
 cargo test -p plexar-leap --test live -- --ignored   # takes the mouse: moves and types in Character Map
 cd app
 powershell -File fetch-transcribe.ps1                # the speech engine, once; pinned and checked
+node fetch-voice.mjs                                 # what runs its voice, once; the same
 npx @tauri-apps/cli@2 build                          # the installer
 ```
 
 A build of your own still takes updates from `leap.plexar.tech`; change `plugins.updater` in `tauri.conf.json` for a
-fork. For Linux, `clients/app/fetch-transcribe.sh` gets the speech engine, and `npx @tauri-apps/cli@2 build` makes the
+fork. For Linux, `clients/app/fetch-transcribe.sh` and `node clients/app/fetch-voice.mjs` get the speech engines, and `npx @tauri-apps/cli@2 build` makes the
 package; build it on Debian 12 or Ubuntu 22.04.
 
 | Folder | What it is |

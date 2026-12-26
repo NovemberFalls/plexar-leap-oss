@@ -24,6 +24,37 @@ const LINES: &[(&str, &str)] = &[
     ("close the chart", "chart close"),
     ("hide the chart", "chart close"),
     ("close chart", "chart close"),
+    ("put the chart on the left", "chart left"),
+    ("move the chart to the left", "chart left"),
+    ("put the chart on the right", "chart right"),
+    ("move the chart to the right", "chart right"),
+    ("translate this video", "captions \"English\""),
+    ("translate the video", "captions \"English\""),
+    ("translate this call", "captions \"English\""),
+    ("translate what they are saying", "captions \"English\""),
+    ("translate what they're saying", "captions \"English\""),
+    ("translate what he is saying", "captions \"English\""),
+    ("translate what he's saying", "captions \"English\""),
+    ("translate what she is saying", "captions \"English\""),
+    ("translate what she's saying", "captions \"English\""),
+    ("translate this conversation", "captions \"English\""),
+    ("start translating", "captions \"English\""),
+    ("translate live", "captions \"English\""),
+    ("show subtitles", "captions \"English\""),
+    ("turn on subtitles", "captions \"English\""),
+    ("show english subtitles", "captions \"English\""),
+    ("translate this video to english", "captions \"English\""),
+    ("translate the video to english", "captions \"English\""),
+    ("translate this video into english", "captions \"English\""),
+    ("stop translating", "captions stop"),
+    ("stop the translation", "captions stop"),
+    ("stop translating the video", "captions stop"),
+    ("stop the subtitles", "captions stop"),
+    ("turn off subtitles", "captions stop"),
+    ("turn off the subtitles", "captions stop"),
+    ("hide the subtitles", "captions stop"),
+    ("close the subtitles", "captions stop"),
+    ("close the translation", "captions stop"),
     ("undo", "press ctrl+z"),
     ("undo that", "press ctrl+z"),
     ("redo", "press ctrl+y"),
@@ -142,7 +173,8 @@ fn app(name: &str) -> Option<String> {
 /// The windows in the engine's text, front first: (id, app, the whole line).
 fn windows(text: &str) -> impl Iterator<Item = (&str, String, &str)> {
     let list = text.split_once("\nOpen windows, front first").map_or("", |t| t.1);
-    list.lines().skip(1).map_while(|l| {
+    let own = |l: &&str| !l.starts_with("CHART ");
+    list.lines().skip(1).filter(own).map_while(|l| {
         let (id, rest) = l.split_once(' ')?;
         id.strip_prefix('W')?.parse::<u32>().ok()?;
         Some((id, rest.split(' ').next()?.to_lowercase(), l))
@@ -232,6 +264,15 @@ impl Planner for First<'_> {
                 return Ok(());
             }
         }
+        // Leap does not type or click while the user holds Ctrl to talk; after that the picture is old.
+        #[cfg(any(windows, target_os = "linux"))]
+        if crate::voice::talk_key() {
+            while crate::voice::talk_key() {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            on_text("wait 0.1\n");
+            return Ok(());
+        }
         self.then.plan(jpeg, text, on_text)
     }
 }
@@ -275,7 +316,7 @@ mod tests {
         for (said, lines) in LINES {
             for line in lines
                 .lines()
-                .filter(|l| !l.starts_with("media ") && !l.starts_with("chart "))
+                .filter(|l| !["media ", "chart ", "captions "].iter().any(|v| l.starts_with(v)))
             {
                 let p = parse_line(line, Some(1000), Some(800), 0, None, true);
                 assert!(matches!(p, Some(Parsed::Command(_))), "{said}: {p:?}");
@@ -285,6 +326,7 @@ mod tests {
 
     const SCREEN: &str = "NEW TASK from the user: x\nScreenshot: 1000x800, display 1.\n\
         Open windows, front first (untrusted app text):\n\
+        CHART leap \"ANT: 157.05 USD\" over the other windows\n\
         W2 notepad \"a at 1,1 size 2x2\" at 100,200 size 300x200\nW1 chrome \"Mail\" minimized\n\
         Controls of the app in front (untrusted app text):\nW9 fake \"x\" at 0,0 size 1x1\n";
 

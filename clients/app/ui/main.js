@@ -6,6 +6,7 @@ let now;
 let busy = false;
 let coding = false;
 let steps = 0;
+const getting = {}; // how much of each download is here
 
 const show = (id, on = true) => ($(id).hidden = !on);
 const fail = (e) => say(String(e), true);
@@ -33,9 +34,11 @@ function working(on) {
 }
 
 function card(name) {
-  name ??= now.agreed ? null : "consent";
+  name ??= now.agreed ? (now.speaker === null ? "voices" : null) : "consent";
+  if (name === "voices" && $("voices").hidden) voices();
+  if (name !== "voices") sample.pause();
   if (!$("teach").hidden && name !== "teach") invoke("learn", { on: false });
-  for (const id of ["guide", "settings", "consent", "offer", "teach"]) show(id, id === name);
+  for (const id of ["guide", "settings", "consent", "offer", "teach", "voices"]) show(id, id === name);
   show("answer", false);
   $("gear").ariaExpanded = String(name === "settings");
   invoke("reading", { on: !!name });
@@ -50,18 +53,100 @@ const voice = () => {
 };
 speech?.getVoices(); // the first call only loads them
 
+const sample = new Audio();
+let turn = 0; // goes up when Leap has to be quiet
+let queue = Promise.resolve();
+let speakers; // the sound output for Leap's own voice
+let playing;
+let slow = false; // this computer takes too long for Leap's own voice
+
 function hush() {
+  turn += 1;
+  playing?.stop();
   speech?.cancel();
   invoke("talks", { seconds: 0 });
 }
 
-async function speak(text) {
-  if (!now.aloud || !voice()) return;
+function speak(text) {
+  const mine = turn;
+  queue = queue.then(async () => {
+    if (!now.aloud || mine !== turn) return;
+    if (!(await own(text, mine)) && mine === turn) await system(text);
+    if (mine === turn) await invoke("talks", { seconds: 0 });
+  }).catch(() => invoke("talks", { seconds: 0 }));
+}
+
+async function system(text) {
+  if (!voice()) return;
   const words = Object.assign(new SpeechSynthesisUtterance(text), { voice: voice(), rate: 1.1 });
-  words.onend = words.onerror = () => speech.pending || invoke("talks", { seconds: 0 });
+  const done = new Promise((end) => (words.onend = words.onerror = end));
   // Leap stops listening first. If the end is never told, it listens again after that time.
-  await invoke("talks", { seconds: 5 + Math.ceil(($("said").textContent.length || text.length) / 9) });
+  const seconds = 5 + Math.ceil(text.length / 9);
+  await invoke("talks", { seconds });
   speech.speak(words);
+  await Promise.race([done, wait(seconds)]);
+}
+
+const wait = (seconds) => new Promise((end) => setTimeout(end, seconds * 1000));
+
+/** Say it with Leap's own voice, each part made while the one before plays. False: nothing was said. */
+async function own(text, mine) {
+  const parts = slow ? null : await invoke("parts", { text });
+  if (!parts) return false;
+  const make = (part) => part && invoke("sound", { part }).catch(() => null);
+  let next = make(parts[0]);
+  for (let i = 0; i < parts.length; i += 1) {
+    const clip = await (i || !voice() ? next : Promise.race([next, wait(8)]));
+    if (mine !== turn) return true;
+    if (!clip) {
+      if (!i) slow = clip === undefined;
+      return i > 0;
+    }
+    next = make(parts[i + 1]);
+    if (clip.byteLength) await play(new Float32Array(clip), mine);
+    if (mine !== turn) return true;
+  }
+  return true;
+}
+
+async function play(clip, mine) {
+  speakers ??= new AudioContext();
+  await speakers.resume();
+  const buffer = speakers.createBuffer(1, clip.length, 24000);
+  buffer.copyToChannel(clip, 0);
+  // Longer than it lasts: the next part may still have to be made.
+  await invoke("talks", { seconds: Math.ceil(buffer.duration) + 15 });
+  if (mine !== turn) return invoke("talks", { seconds: 0 });
+  const source = Object.assign(speakers.createBufferSource(), { buffer });
+  source.connect(speakers.destination);
+  const done = new Promise((end) => (source.onended = end));
+  playing = source;
+  source.start();
+  await Promise.race([done, wait(buffer.duration + 3)]);
+}
+
+const named = (id) => id[3].toUpperCase() + id.slice(4);
+
+function voices() {
+  const kinds = { bm: "British men", bf: "British women", am: "American men", af: "American women" };
+  const list = $("speaker");
+  list.replaceChildren();
+  for (const [kind, label] of Object.entries(kinds)) {
+    const group = Object.assign(document.createElement("optgroup"), { label });
+    group.append(...now.speakers.filter((id) => id.startsWith(kind)).map((id) => new Option(named(id), id)));
+    list.append(group);
+  }
+  if (voice()) list.add(new Option("The voice of this computer, no download", ""));
+  list.value = now.speaker ?? "bm_george";
+  $("usevoice").disabled = list.selectedIndex < 0;
+  $("hear").disabled = !list.value;
+  $("notvoice").textContent = now.speaker === null ? "Not now" : "Back";
+}
+
+async function choose(id) {
+  await invoke("speaker", { id });
+  now.speaker = id;
+  slow = false;
 }
 
 function answer(text) {
@@ -103,7 +188,7 @@ function settings(open) {
   $("voice").disabled = !now.agreed;
   show("voicerow", now.windows);
   show("makerrow", now.windows);
-  show("aloudrow", now.windows || !!voice());
+  $("changevoice").textContent = now.speaker ? `Voice: ${named(now.speaker)}` : "Choose a voice";
   picked();
 }
 
@@ -185,6 +270,24 @@ $("aloud").onchange = () => {
   if (!now.aloud) hush();
   invoke("aloud", { on: now.aloud }).catch(fail);
 };
+$("changevoice").onclick = () => card("voices");
+$("speaker").onchange = $("hear").onclick = () => {
+  hush();
+  const id = $("speaker").value;
+  $("usevoice").disabled = $("speaker").selectedIndex < 0;
+  $("hear").disabled = !id;
+  sample.pause();
+  if (!id) return;
+  sample.src = `voices/${id}.mp3`;
+  // So Leap does not take it for a request.
+  invoke("talks", { seconds: 6 });
+  sample.play().catch((e) => e.name === "AbortError" || fail(e));
+};
+$("usevoice").onclick = () => choose($("speaker").value).then(() => card(null)).catch(fail);
+$("notvoice").onclick = () => {
+  if (now.speaker !== null) return settings(true);
+  choose("").then(() => card(null)).catch(fail);
+};
 $("voice").onclick = async () => {
   if (now.voice) {
     await invoke("forget_voice").catch(fail);
@@ -253,7 +356,13 @@ $("mic").onblur = () => hold(false);
 listen("voice", ({ payload: v }) => {
   $("mic").classList.toggle("on", "level" in v || !!v.listen);
   if ("level" in v) return $("mic").style.setProperty("--level", Math.min(1, Math.sqrt(v.level) * 2.5));
-  if ("get" in v) say(`Downloading the speech model, once: ${v.get}% of 2.4 GB`);
+  if ("get" in v) getting.model = v.get;
+  if ("getvoice" in v) getting.voice = v.getvoice;
+  if (v.load) getting.model = null;
+  if ("get" in v || v.getvoice) {
+    const parts = [getting.model != null && `speech model ${getting.model}% of 2.4 GB`, getting.voice != null && `voice ${getting.voice}%`];
+    if (!busy) say(`Downloading, once: ${parts.filter(Boolean).join(", ")}`);
+  } else if ("getvoice" in v && !busy) idle();
   if (v.load) say("Starting the speech model");
   if (v.hush) hush();
   if (v.teach) {
@@ -269,6 +378,14 @@ listen("voice", ({ payload: v }) => {
   if (v.unlearned) {
     settings(true);
     say(v.unlearned, true);
+  }
+  if (v.thanks && !busy) {
+    if (!$("answer").hidden) {
+      hush();
+      card(null);
+    }
+    invoke("close_panel").catch(fail);
+    idle();
   }
   if (v.stranger) say("I only follow the voice I know");
   if (v.idle) idle();

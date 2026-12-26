@@ -19,3 +19,5 @@ target/
 clients/app/transcribe/
 clients/app/transcribe-linux/
 .wrangler/
+clients/app/onnx/
+clients/app/onnx-linux/

@@ -275,7 +275,7 @@ mod tests {
         {
             let name = f.file_name().to_string_lossy().split('-').next().unwrap().to_string();
             let raw = std::fs::read(f.path()).unwrap();
-            let sound: Vec<f32> = (raw[44..].chunks_exact(2))
+            let sound: Vec<f32> = (raw[44..].as_chunks::<2>().0.iter())
                 .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
                 .collect();
             let t = std::time::Instant::now();

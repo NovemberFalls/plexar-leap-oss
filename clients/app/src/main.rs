@@ -5,6 +5,7 @@
 mod install;
 mod update;
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,6 +16,8 @@ use std::time::{Duration, Instant};
 use leap_core::consent::{Gate, default_path};
 use leap_core::protocol::Mode;
 use plexar_leap::agent::{self, Agent};
+use plexar_leap::captions::{self, Translator};
+use plexar_leap::early::Talk;
 use plexar_leap::engine::{Answer, Question, Ui};
 use plexar_leap::errors::{self, Noted, Record};
 use plexar_leap::keys;
@@ -23,6 +26,7 @@ use plexar_leap::planner::{self, Planner};
 use plexar_leap::quick::{self, First};
 use plexar_leap::remind;
 use plexar_leap::run::{Job, run};
+use plexar_leap::speaker::{self, Speaker};
 use plexar_leap::voice::{self, Heard};
 use serde_json::{Value, json};
 use tauri::{
@@ -89,6 +93,11 @@ struct Leap {
     planner: Mutex<String>,
     /// Read answers aloud.
     aloud: AtomicBool,
+    /// The voice the user chose. Empty: the system's own. None: not asked yet.
+    speaker: Mutex<Option<String>>,
+    /// Leap's own voices, once they are here and started.
+    mouth: Mutex<Option<Speaker>>,
+    fetching: AtomicBool,
     /// Leap talks until then at the latest: it must not listen to itself.
     talks: Mutex<Option<Instant>>,
     /// The user is teaching Leap their voice.
@@ -100,6 +109,12 @@ struct Leap {
     last: errors::Last,
     /// The chart beside the screen. Null: none.
     panel: Mutex<Value>,
+    /// The speech engine, once it is loaded.
+    engine: Mutex<Option<voice::Engine>>,
+    /// The language of the live subtitles. None: off.
+    captions: Mutex<Option<String>>,
+    /// How often the subtitles were started or stopped: an older run ends.
+    turns: AtomicUsize,
     /// An error was just logged without a word: the next thing said is why.
     remark: Mutex<Option<(Instant, String)>>,
 }
@@ -107,6 +122,14 @@ struct Leap {
 impl Leap {
     fn talks(&self) -> bool {
         lock(&self.talks).is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Sound as text. `any`: other languages than English too.
+    fn text(&self, sound: &[f32], any: bool) -> Result<String, String> {
+        let mut engine = lock(&self.engine);
+        let engine = engine.as_mut().ok_or("the speech engine is still loading")?;
+        engine.language(if any { None } else { Some(c"en") });
+        engine.text(sound)
     }
 
     fn busy(&self) -> bool {
@@ -119,6 +142,7 @@ impl Leap {
         let reading = lock(&self.open).is_some_and(|since| since.elapsed() < READING);
         reading
             || self.busy()
+            || lock(&self.captions).is_some()
             || [&self.awake, &self.held, &self.coding, &self.installing]
                 .iter()
                 .any(|f| f.load(Ordering::SeqCst))
@@ -186,7 +210,7 @@ fn save(leap: &Leap) -> Result<(), String> {
     let Some(path) = settings() else { return Ok(()) };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
-    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "aloud": on(&leap.aloud), "maker": *lock(&leap.maker) });
+    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "aloud": on(&leap.aloud), "speaker": *lock(&leap.speaker), "maker": *lock(&leap.maker) });
     std::fs::write(&path, v.to_string()).map_err(|e| format!("could not save the choice: {e}"))
 }
 
@@ -221,6 +245,8 @@ fn state(leap: State<Leap>) -> Value {
         // Learning a voice and coding agents are for Windows only for now.
         "windows": cfg!(windows),
         "aloud": leap.aloud.load(Ordering::SeqCst),
+        "speaker": *lock(&leap.speaker),
+        "speakers": speaker::VOICES.iter().map(|v| v.0).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
         "planner": now,
         "planners": PLANNERS.iter().map(|(id, name, pays, key)| json!({
@@ -283,6 +309,68 @@ fn guide(show: bool, leap: State<Leap>) -> Result<(), String> {
 fn aloud(on: bool, leap: State<Leap>) -> Result<(), String> {
     leap.aloud.store(on, Ordering::SeqCst);
     save(&leap)
+}
+
+/// Choose who reads the answers. Empty: the system's voice.
+#[tauri::command]
+fn speaker(id: String, app: AppHandle, leap: State<Leap>) -> Result<(), String> {
+    if !id.is_empty() && !speaker::VOICES.iter().any(|v| v.0 == id) {
+        return Err("no such voice".into());
+    }
+    *lock(&leap.speaker) = Some(id);
+    save(&leap)?;
+    start_mouth(&app);
+    Ok(())
+}
+
+/// Get and start Leap's own voices in the background, if the user chose one. Until then the system's voice reads.
+fn start_mouth(app: &AppHandle) {
+    let leap = app.state::<Leap>();
+    let own = lock(&leap.speaker).as_ref().is_some_and(|s| !s.is_empty());
+    if !own || lock(&leap.mouth).is_some() || leap.fetching.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let leap = app.state::<Leap>();
+        let tell = |v: Value| drop(app.emit("voice", v));
+        let mut shown = 0;
+        let made = speaker::download(&mut |part| {
+            if part != shown {
+                shown = part;
+                tell(json!({ "getvoice": part }));
+            }
+        });
+        match made.and_then(|()| Speaker::load()) {
+            Ok(s) => {
+                *lock(&leap.mouth) = Some(s);
+                if shown > 0 {
+                    tell(json!({ "getvoice": null }));
+                }
+            }
+            Err(e) => tell(json!({ "error": e })),
+        }
+        leap.fetching.store(false, Ordering::SeqCst);
+    });
+}
+
+/// An answer in parts, to say one after the other with Leap's own voice. None: it cannot speak now.
+#[tauri::command]
+fn parts(text: String, leap: State<Leap>) -> Option<Vec<String>> {
+    let own = lock(&leap.speaker).as_ref().is_some_and(|s| !s.is_empty());
+    let here = leap.mouth.try_lock().map_or(true, |m| m.is_some());
+    (own && here).then(|| speaker::parts(&text))
+}
+
+/// One part as sound: 32-bit floats, 24000 a second.
+#[tauri::command(async)]
+fn sound(part: String, leap: State<Leap>) -> Result<tauri::ipc::Response, String> {
+    let id = lock(&leap.speaker).clone().unwrap_or_default();
+    let mut mouth = lock(&leap.mouth);
+    let sound = mouth.as_mut().ok_or("the voice is not here yet")?.say(&id, &part)?;
+    Ok(tauri::ipc::Response::new(
+        sound.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>(),
+    ))
 }
 
 /// Begin or stop learning the user's voice.
@@ -399,6 +487,15 @@ fn close_panel(app: AppHandle) -> Result<(), String> {
 
 /// Show a chart beside what the user is reading, without taking the keyboard from it.
 fn show_panel(app: &AppHandle, what: Value) -> Result<(), String> {
+    if let Some(side) = what["side"].as_str() {
+        return match app.get_webview_window("panel") {
+            Some(w) if w.is_visible().unwrap_or(false) => place_panel(app, &w, side == "left"),
+            _ => Err("no chart is shown".into()),
+        };
+    }
+    if let Some(to) = what.get("captions") {
+        return show_captions(app, to.as_str());
+    }
     let close = what.is_null();
     lock(&app.state::<Leap>().panel).clone_from(&what);
     let say = |e: tauri::Error| e.to_string();
@@ -422,22 +519,127 @@ fn show_panel(app: &AppHandle, what: Value) -> Result<(), String> {
         .visible(false)
         .build()
         .map_err(say)?;
-    // The display the bar is on, at its right edge.
+    place_panel(app, &w, false)?;
+    w.show().map_err(say)
+}
+
+#[tauri::command(async)]
+fn stop_captions(app: AppHandle) -> Result<(), String> {
+    show_captions(&app, None)
+}
+
+/// What the subtitles' page shows when it starts.
+#[tauri::command]
+fn captions_now(leap: State<Leap>) -> Value {
+    let to = lock(&leap.captions).clone().unwrap_or_default();
+    let who = recipient(&lock(&leap.planner)).unwrap_or_default().join(", ");
+    json!({ "start": format!("Listening to this computer, for subtitles in {to}. The words go to {who}") })
+}
+
+/// Live subtitles in this language of what the computer plays. None: stop.
+fn show_captions(app: &AppHandle, to: Option<&str>) -> Result<(), String> {
+    let say = |e: tauri::Error| e.to_string();
+    let leap = app.state::<Leap>();
+    let planner = to.map(|_| planner::make(&lock(&leap.planner))).transpose()?;
+    let turn = leap.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    *lock(&leap.captions) = to.map(String::from);
+    let window = app.get_webview_window("captions");
+    let (Some(to), Some(planner)) = (to, planner) else {
+        return window.map_or(Ok(()), |w| w.hide().map_err(say));
+    };
+    if let Some(w) = window {
+        app.emit_to("captions", "captions", captions_now(app.state()))
+            .map_err(say)?;
+        w.show().map_err(say)?;
+    } else {
+        let w = WebviewWindowBuilder::new(app, "captions", WebviewUrl::App("captions.html".into()))
+            .title("Plexar Leap subtitles")
+            .inner_size(CAPTIONS.0, CAPTIONS.1)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build()
+            .map_err(say)?;
+        let bar = app.get_webview_window("main").ok_or("no window")?;
+        if let Some(m) = bar.current_monitor().map_err(say)? {
+            let (area, scale) = (m.work_area(), m.scale_factor());
+            let size = LogicalSize::new(CAPTIONS.0, CAPTIONS.1).to_physical::<i32>(scale);
+            w.set_position(PhysicalPosition::new(
+                area.position.x + (area.size.width as i32 - size.width) / 2,
+                area.position.y + area.size.height as i32 - size.height - (48.0 * scale) as i32,
+            ))
+            .map_err(say)?;
+        }
+        w.show().map_err(say)?;
+    }
+    let mut translator = Translator::new(planner, to);
+    let (tx, rx) = channel::<String>();
+    let handle = app.clone();
+    let tell = move |v: Value| drop(handle.emit_to("captions", "captions", v));
+    let told = tell.clone();
+    std::thread::spawn(move || {
+        while let Ok(mut heard) = rx.recv() {
+            // Behind: what waits becomes one piece.
+            while let Ok(more) = rx.try_recv() {
+                heard = format!("{heard} {more}");
+            }
+            match translator.translate(&heard) {
+                Ok(Some(said)) => told(json!({ "said": said, "heard": heard })),
+                Ok(None) => {}
+                Err(e) => told(json!({ "error": e })),
+            }
+        }
+    });
+    let app = app.clone();
+    // The speech engine needs a large stack.
+    (std::thread::Builder::new().stack_size(8 << 20))
+        .spawn(move || {
+            let leap = app.state::<Leap>();
+            let on = || leap.turns.load(Ordering::SeqCst) == turn;
+            // Asked for while Leap still starts.
+            while on() && lock(&leap.engine).is_none() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let done = captions::follow(&on, &|| leap.talks(), &|sound| leap.text(sound, true), &mut |heard| {
+                drop(tx.send(heard))
+            });
+            if let Err(e) = done {
+                tell(json!({ "error": e }));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// At the left or right edge of the display the bar is on.
+fn place_panel(app: &AppHandle, w: &WebviewWindow, left: bool) -> Result<(), String> {
+    let say = |e: tauri::Error| e.to_string();
     let bar = app.get_webview_window("main").ok_or("no window")?;
     if let Some(m) = bar.current_monitor().map_err(say)? {
         let (area, scale) = (m.work_area(), m.scale_factor());
         let gap = |v: f64| (v * scale) as i32;
-        let left = area.position.x + area.size.width as i32 - gap(PANEL + 12.0);
-        w.set_position(PhysicalPosition::new(left, area.position.y + gap(64.0)))
+        let end = area.position.x + area.size.width as i32;
+        let x = if left {
+            area.position.x + gap(12.0)
+        } else {
+            end - gap(PANEL + 12.0)
+        };
+        w.set_position(PhysicalPosition::new(x, area.position.y + gap(64.0)))
             .map_err(say)?;
         // On a small screen the panel would cover the answer in the bar.
         let at = bar.outer_position().map_err(say)?;
-        if at.x + gap(WIDTH) > left {
-            let x = (left - gap(WIDTH + 8.0)).max(area.position.x);
+        if at.x + gap(WIDTH) > x && at.x < x + gap(PANEL) {
+            let x = if left {
+                (x + gap(PANEL + 8.0)).min(end - gap(WIDTH))
+            } else {
+                (x - gap(WIDTH + 8.0)).max(area.position.x)
+            };
             bar.set_position(PhysicalPosition::new(x, at.y)).map_err(say)?;
         }
     }
-    w.show().map_err(say)
+    Ok(())
 }
 
 /// Stop the task first, so no key or mouse button stays down.
@@ -478,7 +680,7 @@ fn ears(app: &AppHandle) {
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
     let tell = |v: Value| drop(app.emit("voice", v));
     let talking = || on(&leap.held) || voice::talk_key();
-    let (mut engine_now, mut mic, mut voices) = (None, None, None);
+    let (mut mic, mut voices) = (None, None);
     loop {
         std::thread::sleep(Duration::from_millis(15));
         if !on(&leap.ready) {
@@ -486,11 +688,11 @@ fn ears(app: &AppHandle) {
             continue;
         }
         let heard = (|| {
-            if engine_now.is_none() {
-                engine_now = Some(engine(&tell)?);
+            if lock(&leap.engine).is_none() {
+                let made = engine(&tell)?;
+                *lock(&leap.engine) = Some(made);
                 tell(json!({ "idle": true }));
             }
-            let Some(engine) = &mut engine_now else { return Ok(None) };
             if on(&leap.learning) {
                 mic = None;
                 let done = learn_voice(&leap, &mut voices, &tell);
@@ -502,7 +704,7 @@ fn ears(app: &AppHandle) {
                 }
                 return Ok(None);
             }
-            hear(&leap, engine, &mut mic, &mut voices, &talking, &tell)
+            hear(&leap, &mut mic, &mut voices, &talking, &tell)
         })();
         match heard {
             Ok(None) => {}
@@ -552,6 +754,7 @@ fn learn_voice(leap: &Leap, voices: &mut Option<Voices>, tell: &dyn Fn(Value)) -
                 Ok(String::new())
             },
             &|_| false,
+            &mut |_| false,
         )?;
         if said.is_none() {
             return Ok(false);
@@ -565,7 +768,6 @@ fn learn_voice(leap: &Leap, voices: &mut Option<Voices>, tell: &dyn Fn(Value)) -
 /// One request, if somebody made one.
 fn hear(
     leap: &Leap,
-    engine: &mut voice::Engine,
     mic: &mut Option<voice::Mic>,
     voices: &mut Option<Voices>,
     talking: &dyn Fn() -> bool,
@@ -588,31 +790,56 @@ fn hear(
         };
         let awake = on(&leap.awake);
         let mut heard = Vec::new();
+        let voices = RefCell::new(voices);
+        let mine = |sound: &[f32]| -> Result<bool, String> {
+            let mut voices = voices.borrow_mut();
+            let voices = match &mut *voices {
+                Some(v) => v,
+                none => none.insert(Voices::new()?),
+            };
+            voices.is_owner(sound)
+        };
+        let talk = RefCell::new(Talk::default());
+        let begun = Cell::new(false);
         let Some(said) = mic.next(
             &|| on(&leap.always) && on(&leap.ready) && !leap.talks() && !on(&leap.learning),
             &mut level,
             &mut |sound| {
                 heard = sound.to_vec();
-                engine.text(sound)
+                leap.text(sound, false)
             },
-            &|said| voice::whole(said, awake),
+            &|said| voice::whole(talk.borrow().rest(said), awake || begun.get()),
+            &mut |sound| {
+                let Ok(said) = leap.text(sound, false) else {
+                    return false;
+                };
+                let Some(task) = talk.borrow_mut().early(&said, awake, false) else {
+                    return awake || begun.get() || voice::converse(&said, false) != Heard::Nothing;
+                };
+                if owner::known() && !mine(sound).unwrap_or(false) {
+                    return false;
+                }
+                begun.set(true);
+                if !awake {
+                    leap.awake.store(true, Ordering::SeqCst);
+                    tell(json!({ "awake": true }));
+                }
+                tell(json!({ "task": task }));
+                start(task, leap).is_ok()
+            },
         )?
         else {
             tell(json!({ "idle": true }));
             return Ok(None);
         };
+        let said = talk.borrow().rest(&said).to_string();
+        let awake = awake || begun.get();
         // Anybody may stop it.
-        if owner::known() && !voice::is_stop(&said) {
-            let voices = match voices {
-                Some(v) => v,
-                None => voices.insert(Voices::new()?),
-            };
-            if !voices.is_owner(&heard)? {
-                if voice::converse(&said, awake) != Heard::Nothing {
-                    tell(json!({ "stranger": true }));
-                }
-                return Ok(None);
+        if owner::known() && !voice::is_stop(&said) && !mine(&heard)? {
+            if voice::converse(&said, awake) != Heard::Nothing {
+                tell(json!({ "stranger": true }));
             }
+            return Ok(None);
         }
         let listening = matches!(voice::converse(&said, awake), Heard::Report(_));
         if let Some(done) = leap.about_error(&said, listening) {
@@ -621,6 +848,11 @@ fn hear(
         }
         if (leap.busy() || on(&leap.coding)) && voice::is_stop(&said) {
             leap.halt();
+            return Ok(None);
+        }
+        // Without the name, a paused Leap hears nobody.
+        if voice::is_thanks(&said) && (awake || voice::converse(&said, false) != Heard::Nothing) {
+            tell(json!({ "thanks": true }));
             return Ok(None);
         }
         let turn = |awake: bool| {
@@ -646,13 +878,25 @@ fn hear(
         return Ok(None);
     }
     let begun = Instant::now();
-    let shortcut = std::cell::Cell::new(false);
+    let shortcut = Cell::new(false);
     let held = || {
         shortcut.set(shortcut.get() || (!on(&leap.held) && voice::typing()));
         talking() && !shortcut.get()
     };
     tell(json!({ "listen": true }));
-    let sound = voice::Mic::open()?.while_held(&held, &mut level)?;
+    let mut talk = Talk::default();
+    let mut started = false;
+    let sound = voice::Mic::open()?.while_held(&held, &mut level, &mut |sound| {
+        // Elsewhere the held key still counts as the user taking over.
+        let Some(said) = leap.text(sound, false).ok().filter(|_| cfg!(windows)) else {
+            return false;
+        };
+        if let Some(task) = talk.early(&said, true, true) {
+            started = true;
+            return start(task, leap).is_ok();
+        }
+        true
+    })?;
     let short = begun.elapsed() < Duration::from_millis(350);
     if short || shortcut.get() {
         while talking() {
@@ -662,13 +906,23 @@ fn hear(
         return Ok(None);
     }
     tell(json!({ "think": true }));
-    let said = engine.text(&sound)?;
-    if let Some(done) = leap.about_error(&said, true) {
+    let said = leap.text(&sound, false)?;
+    let said = talk.rest(&said);
+    if started && voice::is_stop(said) {
+        leap.halt();
+        return Ok(None);
+    }
+    if let Some(done) = leap.about_error(said, true) {
         tell(json!({ "logged": done? }));
         return Ok(None);
     }
-    match voice::request(&said) {
+    if voice::is_thanks(said) {
+        tell(json!({ "thanks": true }));
+        return Ok(None);
+    }
+    match voice::request(said) {
         Some(task) => Ok(Some(task.into())),
+        None if started => Ok(None),
         None => {
             tell(json!({ "nothing": true }));
             Ok(None)
@@ -678,6 +932,8 @@ fn hear(
 
 /// As in `tauri.conf.json`.
 const WIDTH: f64 = 480.0;
+/// The live subtitles.
+const CAPTIONS: (f64, f64) = (860.0, 150.0);
 /// The chart panel.
 const PANEL: f64 = 520.0;
 
@@ -702,6 +958,14 @@ impl Ui for Bar {
         if let Err(e) = show_panel(&self.0, panel) {
             self.line(format!("  failed  chart ({e})"));
         }
+    }
+
+    fn chart(&self) -> Option<String> {
+        let leap = self.0.state::<Leap>();
+        let panel = lock(&leap.panel);
+        // For a stock the note begins with the company's name.
+        let note: String = panel["note"].as_str().unwrap_or("").chars().take(40).collect();
+        Some(format!("{}, {note}", panel["title"].as_str()?))
     }
 
     fn code(&mut self, job: &str) -> Result<String, String> {
@@ -900,7 +1164,20 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
     }
 }
 
+/// Before anything else uses it: libX11 before 1.8 (Ubuntu 22.04) ends the app when a second window opens otherwise.
+#[cfg(target_os = "linux")]
+fn init_x11() {
+    #[link(name = "X11")]
+    unsafe extern "C" {
+        fn XInitThreads() -> std::ffi::c_int;
+    }
+    // SAFETY: takes nothing, and is the first call into the library.
+    unsafe { XInitThreads() };
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    init_x11();
     if let Some(code) = plexar_leap::fence::started() {
         std::process::exit(code);
     }
@@ -916,11 +1193,17 @@ fn main() {
         .manage(Leap {
             guide: AtomicBool::new(saved()["guide"] != false),
             aloud: AtomicBool::new(saved()["aloud"] != false),
+            speaker: Mutex::new(saved()["speaker"].as_str().map(String::from)),
+            mouth: Mutex::new(None),
+            fetching: AtomicBool::new(false),
             talks: Mutex::new(None),
             learning: AtomicBool::new(false),
             open: Mutex::new(None),
             last: errors::Last::default(),
             panel: Mutex::default(),
+            engine: Mutex::new(None),
+            captions: Mutex::new(None),
+            turns: AtomicUsize::new(0),
             remark: Mutex::new(None),
             ready: AtomicBool::new(false),
             always: AtomicBool::new(saved()["always"] == true),
@@ -951,6 +1234,9 @@ fn main() {
             show_notes,
             guide,
             aloud,
+            speaker,
+            parts,
+            sound,
             talks,
             learn,
             forget_voice,
@@ -965,6 +1251,8 @@ fn main() {
             fit,
             panel,
             close_panel,
+            stop_captions,
+            captions_now,
             quit
         ])
         .setup(|app| {
@@ -985,6 +1273,7 @@ fn main() {
             if recipient(&lock(&leap.planner)).is_ok_and(|to| agreed(&to)) {
                 let _ = leap.work.send(Do::Warm);
             }
+            start_mouth(&app);
             let handle = app.clone();
             std::thread::spawn(move || work(&handle, &rx));
             let handle = app.clone();
