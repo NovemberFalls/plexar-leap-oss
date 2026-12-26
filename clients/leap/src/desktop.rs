@@ -1,4 +1,4 @@
-//! Windows as a whole: which windows are open, moving and sizing them, and
+//! The desktop as a whole: which windows are open, moving and sizing them, and
 //! starting apps. The planner writes `open "name"` and `window W1 ...`.
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +41,8 @@ pub trait Desktop: Send {
     /// Start an installed app and wait for its window. Ok: what happened.
     fn open(&mut self, name: &str) -> Result<String, String>;
     fn window(&mut self, id: &str, what: &Do, view: View) -> Result<String, String>;
+    /// Press a music key: play (or pause), next or previous.
+    fn media(&mut self, key: &str) -> Result<(), String>;
     /// All the text of the page or document in front.
     fn read(&mut self) -> Result<String, String>;
     /// Paste text into the document in front. Ok(false): type it instead.
@@ -171,6 +173,23 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+pub(crate) fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// `typed` is not in `there`, the text before the cursor: the end of `there`.
+/// Capitals do not count, as Word corrects them.
+pub(crate) fn differs(there: &str, typed: &str) -> Option<String> {
+    let plain = |s: &str| letters(s).to_lowercase();
+    let typed: Vec<char> = plain(typed).chars().collect();
+    let end: String = typed[typed.len().saturating_sub(60)..].iter().collect();
+    if end.is_empty() || plain(there).contains(&end) {
+        return None;
+    }
+    let there: Vec<char> = there.chars().collect();
+    Some(there[there.len().saturating_sub(80)..].iter().collect())
+}
+
 #[cfg(windows)]
 pub use win::{WinDesktop, front_app, front_display};
 
@@ -187,7 +206,7 @@ mod win {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEINPUT,
-        SendInput, VK_ESCAPE,
+        SendInput, VK_ESCAPE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
     };
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN,
@@ -616,6 +635,16 @@ mod win {
             })
         }
 
+        fn media(&mut self, key: &str) -> Result<(), String> {
+            crate::paste::press(&[match key {
+                "play" => VK_MEDIA_PLAY_PAUSE,
+                "next" => VK_MEDIA_NEXT_TRACK,
+                "previous" => VK_MEDIA_PREV_TRACK,
+                _ => return Err("media is play, next or previous".into()),
+            }]);
+            Ok(())
+        }
+
         fn read(&mut self) -> Result<String, String> {
             let front = foreground().0 as isize;
             if !self.list().iter().any(|w| w.0 == front) {
@@ -714,6 +743,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_is_compared_with_what_stands_there() {
+        assert_eq!(differs("Dear Ann,\r\nthank you", "dear Ann,\nthank you"), None);
+        assert_eq!(
+            differs("Dear Ann, thnk you", "thank you").as_deref(),
+            Some("Dear Ann, thnk you")
+        );
+        let long = "word ".repeat(100);
+        assert_eq!(differs(&long[300..], &long), None);
+        assert_eq!(differs("", "text").as_deref(), Some(""));
+        assert_eq!(differs("a", " - "), None);
+    }
 
     #[test]
     fn window_lines_are_read_in_screenshot_pixels() {

@@ -18,12 +18,16 @@ use plexar_leap::agent::{self, Agent};
 use plexar_leap::engine::{Answer, Question, Ui};
 use plexar_leap::errors::{self, Noted, Record};
 use plexar_leap::keys;
+use plexar_leap::owner::{self, Voices};
 use plexar_leap::planner::{self, Planner};
 use plexar_leap::quick::{self, First};
+use plexar_leap::remind;
 use plexar_leap::run::{Job, run};
 use plexar_leap::voice::{self, Heard};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 /// (planner, name, who pays, the key it needs)
 const PLANNERS: &[(&str, &str, &str, Option<&str>)] = &[
@@ -83,16 +87,28 @@ struct Leap {
     /// It has to stop.
     halt: Arc<AtomicBool>,
     planner: Mutex<String>,
+    /// Read answers aloud.
+    aloud: AtomicBool,
+    /// Leap talks until then at the latest: it must not listen to itself.
+    talks: Mutex<Option<Instant>>,
+    /// The user is teaching Leap their voice.
+    learning: AtomicBool,
     /// Show how Leap works when it starts.
     guide: AtomicBool,
     /// Text is being typed or read in the bar's own cards.
     open: Mutex<Option<Instant>>,
     last: errors::Last,
+    /// The chart beside the screen. Null: none.
+    panel: Mutex<Value>,
     /// An error was just logged without a word: the next thing said is why.
     remark: Mutex<Option<(Instant, String)>>,
 }
 
 impl Leap {
+    fn talks(&self) -> bool {
+        lock(&self.talks).is_some_and(|until| Instant::now() < until)
+    }
+
     fn busy(&self) -> bool {
         self.jobs.load(Ordering::SeqCst) > 0
     }
@@ -170,7 +186,7 @@ fn save(leap: &Leap) -> Result<(), String> {
     let Some(path) = settings() else { return Ok(()) };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
-    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "maker": *lock(&leap.maker) });
+    let v = json!({ "planner": *lock(&leap.planner), "always": on(&leap.always), "guide": on(&leap.guide), "aloud": on(&leap.aloud), "maker": *lock(&leap.maker) });
     std::fs::write(&path, v.to_string()).map_err(|e| format!("could not save the choice: {e}"))
 }
 
@@ -201,6 +217,10 @@ fn state(leap: State<Leap>) -> Value {
         "always": leap.always.load(Ordering::SeqCst),
         "awake": leap.awake.load(Ordering::SeqCst),
         "guide": leap.guide.load(Ordering::SeqCst),
+        "voice": owner::known(),
+        // Learning a voice and coding agents are for Windows only for now.
+        "windows": cfg!(windows),
+        "aloud": leap.aloud.load(Ordering::SeqCst),
         "version": env!("CARGO_PKG_VERSION"),
         "planner": now,
         "planners": PLANNERS.iter().map(|(id, name, pays, key)| json!({
@@ -230,7 +250,8 @@ fn page(key: &str) -> Option<&'static str> {
 
 /// Only fixed pages and Leap's own folder.
 fn explore(what: &std::ffi::OsStr) -> Result<(), String> {
-    let done = std::process::Command::new("explorer.exe").arg(what).spawn();
+    let opener = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+    let done = std::process::Command::new(opener).arg(what).spawn();
     done.map(drop).map_err(|e| format!("could not open it: {e}"))
 }
 
@@ -256,6 +277,29 @@ fn show_notes() -> Result<(), String> {
 fn guide(show: bool, leap: State<Leap>) -> Result<(), String> {
     leap.guide.store(show, Ordering::SeqCst);
     save(&leap)
+}
+
+#[tauri::command]
+fn aloud(on: bool, leap: State<Leap>) -> Result<(), String> {
+    leap.aloud.store(on, Ordering::SeqCst);
+    save(&leap)
+}
+
+/// Begin or stop learning the user's voice.
+#[tauri::command]
+fn learn(on: bool, leap: State<Leap>) {
+    leap.learning.store(on, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn forget_voice() -> Result<(), String> {
+    owner::forget()
+}
+
+/// The bar reads something aloud, for `seconds` at most. 0: it is done.
+#[tauri::command]
+fn talks(seconds: u32, leap: State<Leap>) {
+    *lock(&leap.talks) = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds.min(180).into()));
 }
 
 /// A card is open in the bar.
@@ -327,12 +371,73 @@ fn stop(leap: State<Leap>) {
     leap.halt();
 }
 
-/// The page is this tall now. The bar stays where it is and grows downward.
+/// The page is this tall now. The window stays where it is and grows downward.
 #[tauri::command]
 fn fit(height: f64, window: WebviewWindow) -> Result<(), String> {
+    let (width, most) = if window.label() == "panel" {
+        let screen = window.current_monitor().ok().flatten();
+        let room = screen.map(|m| f64::from(m.work_area().size.height) / m.scale_factor());
+        (PANEL, room.unwrap_or(700.0) - 76.0)
+    } else {
+        (WIDTH, 640.0)
+    };
     window
-        .set_size(LogicalSize::new(WIDTH, height.clamp(32.0, 640.0)))
+        .set_size(LogicalSize::new(width, height.clamp(32.0, most)))
         .map_err(|e| e.to_string())
+}
+
+/// What the panel shows, asked for by its page when it starts.
+#[tauri::command]
+fn panel(leap: State<Leap>) -> Value {
+    lock(&leap.panel).clone()
+}
+
+#[tauri::command(async)]
+fn close_panel(app: AppHandle) -> Result<(), String> {
+    show_panel(&app, Value::Null)
+}
+
+/// Show a chart beside what the user is reading, without taking the keyboard from it.
+fn show_panel(app: &AppHandle, what: Value) -> Result<(), String> {
+    let close = what.is_null();
+    lock(&app.state::<Leap>().panel).clone_from(&what);
+    let say = |e: tauri::Error| e.to_string();
+    if let Some(w) = app.get_webview_window("panel") {
+        if close {
+            return w.hide().map_err(say);
+        }
+        app.emit_to("panel", "panel", what).map_err(say)?;
+        return w.show().map_err(say);
+    }
+    if close {
+        return Ok(());
+    }
+    let w = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("panel.html".into()))
+        .title("Plexar Leap chart")
+        .inner_size(PANEL, 420.0)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(say)?;
+    // The display the bar is on, at its right edge.
+    let bar = app.get_webview_window("main").ok_or("no window")?;
+    if let Some(m) = bar.current_monitor().map_err(say)? {
+        let (area, scale) = (m.work_area(), m.scale_factor());
+        let gap = |v: f64| (v * scale) as i32;
+        let left = area.position.x + area.size.width as i32 - gap(PANEL + 12.0);
+        w.set_position(PhysicalPosition::new(left, area.position.y + gap(64.0)))
+            .map_err(say)?;
+        // On a small screen the panel would cover the answer in the bar.
+        let at = bar.outer_position().map_err(say)?;
+        if at.x + gap(WIDTH) > left {
+            let x = (left - gap(WIDTH + 8.0)).max(area.position.x);
+            bar.set_position(PhysicalPosition::new(x, at.y)).map_err(say)?;
+        }
+    }
+    w.show().map_err(say)
 }
 
 /// Stop the task first, so no key or mouse button stays down.
@@ -373,7 +478,7 @@ fn ears(app: &AppHandle) {
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
     let tell = |v: Value| drop(app.emit("voice", v));
     let talking = || on(&leap.held) || voice::talk_key();
-    let (mut engine_now, mut mic) = (None, None);
+    let (mut engine_now, mut mic, mut voices) = (None, None, None);
     loop {
         std::thread::sleep(Duration::from_millis(15));
         if !on(&leap.ready) {
@@ -386,11 +491,29 @@ fn ears(app: &AppHandle) {
                 tell(json!({ "idle": true }));
             }
             let Some(engine) = &mut engine_now else { return Ok(None) };
-            hear(&leap, engine, &mut mic, &talking, &tell)
+            if on(&leap.learning) {
+                mic = None;
+                let done = learn_voice(&leap, &mut voices, &tell);
+                leap.learning.store(false, Ordering::SeqCst);
+                match done {
+                    Ok(true) => tell(json!({ "learned": true })),
+                    Ok(false) => {}
+                    Err(e) => tell(json!({ "unlearned": e })),
+                }
+                return Ok(None);
+            }
+            hear(&leap, engine, &mut mic, &mut voices, &talking, &tell)
         })();
         match heard {
             Ok(None) => {}
             Ok(Some(task)) => {
+                if let Some((seconds, long, text)) = remind::parse(&task) {
+                    tell(match remind::set(seconds, &text) {
+                        Ok(()) => json!({ "reminder": format!("I will remind you in {long}") }),
+                        Err(e) => json!({ "error": e }),
+                    });
+                    continue;
+                }
                 tell(json!({ "task": task }));
                 if let Err(e) = start(task, &leap) {
                     tell(json!({ "error": e }));
@@ -411,32 +534,86 @@ fn ears(app: &AppHandle) {
     }
 }
 
+/// The user reads a few sentences. False: they stopped.
+fn learn_voice(leap: &Leap, voices: &mut Option<Voices>, tell: &dyn Fn(Value)) -> Result<bool, String> {
+    let voices = match voices {
+        Some(v) => v,
+        None => voices.insert(Voices::new()?),
+    };
+    let mut clips = Vec::new();
+    for (i, line) in owner::LINES.iter().enumerate() {
+        tell(json!({ "teach": line, "part": format!("{} of {}", i + 1, owner::LINES.len()) }));
+        let mut clip = Vec::new();
+        let said = voice::Mic::open()?.next(
+            &|| leap.learning.load(Ordering::SeqCst),
+            &mut |l| tell(json!({ "level": l })),
+            &mut |sound| {
+                clip = sound.to_vec();
+                Ok(String::new())
+            },
+            &|_| false,
+        )?;
+        if said.is_none() {
+            return Ok(false);
+        }
+        clips.push(clip);
+    }
+    voices.learn(&clips)?;
+    Ok(true)
+}
+
 /// One request, if somebody made one.
 fn hear(
     leap: &Leap,
     engine: &mut voice::Engine,
     mic: &mut Option<voice::Mic>,
+    voices: &mut Option<Voices>,
     talking: &dyn Fn() -> bool,
     tell: &dyn Fn(Value),
 ) -> Result<Option<String>, String> {
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
     let mut level = |l: f32| tell(json!({ "level": l }));
+    if leap.talks() {
+        *mic = None;
+        if talking() {
+            *lock(&leap.talks) = None;
+            tell(json!({ "hush": true }));
+        }
+        return Ok(None);
+    }
     if on(&leap.always) {
         let mic = match mic {
             Some(m) => m,
             None => mic.insert(voice::Mic::open()?),
         };
         let awake = on(&leap.awake);
+        let mut heard = Vec::new();
         let Some(said) = mic.next(
-            &|| on(&leap.always) && on(&leap.ready),
+            &|| on(&leap.always) && on(&leap.ready) && !leap.talks() && !on(&leap.learning),
             &mut level,
-            &mut |sound| engine.text(sound),
+            &mut |sound| {
+                heard = sound.to_vec();
+                engine.text(sound)
+            },
             &|said| voice::whole(said, awake),
         )?
         else {
             tell(json!({ "idle": true }));
             return Ok(None);
         };
+        // Anybody may stop it.
+        if owner::known() && !voice::is_stop(&said) {
+            let voices = match voices {
+                Some(v) => v,
+                None => voices.insert(Voices::new()?),
+            };
+            if !voices.is_owner(&heard)? {
+                if voice::converse(&said, awake) != Heard::Nothing {
+                    tell(json!({ "stranger": true }));
+                }
+                return Ok(None);
+            }
+        }
         let listening = matches!(voice::converse(&said, awake), Heard::Report(_));
         if let Some(done) = leap.about_error(&said, listening) {
             tell(json!({ "logged": done? }));
@@ -501,6 +678,8 @@ fn hear(
 
 /// As in `tauri.conf.json`.
 const WIDTH: f64 = 480.0;
+/// The chart panel.
+const PANEL: f64 = 520.0;
 
 struct Bar(AppHandle);
 
@@ -519,6 +698,12 @@ impl Ui for Bar {
         }
     }
 
+    fn panel(&mut self, panel: Value) {
+        if let Err(e) = show_panel(&self.0, panel) {
+            self.line(format!("  failed  chart ({e})"));
+        }
+    }
+
     fn code(&mut self, job: &str) -> Result<String, String> {
         if let Some(said) = make(&self.0, job)? {
             return Ok(said);
@@ -531,6 +716,10 @@ impl Ui for Bar {
 
 /// Give a job to a coding agent, which goes on by itself. None: there is no agent.
 fn make(app: &AppHandle, job: &str) -> Result<Option<String>, String> {
+    if !cfg!(windows) {
+        // Nothing keeps an agent inside its folder there yet.
+        return Err("making things with a coding agent works on Windows only for now".into());
+    }
     let leap = app.state::<Leap>();
     let Some(who) = Agent::pick(&lock(&leap.maker)) else {
         return Ok(None);
@@ -612,7 +801,10 @@ fn maker(name: String, leap: State<Leap>) -> Result<(), String> {
 }
 
 fn work(app: &AppHandle, jobs: &Receiver<Do>) {
+    #[cfg(windows)]
     let ready = leap_windows::win::init();
+    #[cfg(not(windows))]
+    let ready: Result<(), String> = Ok(());
     let mut current: Option<(String, Box<dyn Planner>)> = None;
     // The last requests and how they ended, so "make it bigger" has a meaning.
     let mut recent: VecDeque<(String, String)> = VecDeque::new();
@@ -723,8 +915,12 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Leap {
             guide: AtomicBool::new(saved()["guide"] != false),
+            aloud: AtomicBool::new(saved()["aloud"] != false),
+            talks: Mutex::new(None),
+            learning: AtomicBool::new(false),
             open: Mutex::new(None),
             last: errors::Last::default(),
+            panel: Mutex::default(),
             remark: Mutex::new(None),
             ready: AtomicBool::new(false),
             always: AtomicBool::new(saved()["always"] == true),
@@ -754,6 +950,10 @@ fn main() {
             show_errors,
             show_notes,
             guide,
+            aloud,
+            talks,
+            learn,
+            forget_voice,
             reading,
             agree,
             install,
@@ -763,12 +963,16 @@ fn main() {
             hold,
             stop,
             fit,
+            panel,
+            close_panel,
             quit
         ])
         .setup(|app| {
             let w = app.get_webview_window("main").ok_or("no window")?;
             if let Some(m) = w.primary_monitor()? {
-                let (area, size) = (m.work_area(), w.outer_size()?);
+                // Linux knows the size of a window only once it is shown.
+                let size = LogicalSize::new(480.0, 42.0).to_physical::<u32>(m.scale_factor());
+                let area = m.work_area();
                 w.set_position(PhysicalPosition::new(
                     area.position.x + (area.size.width as i32 - size.width as i32) / 2,
                     area.position.y + 8,
@@ -788,7 +992,8 @@ fn main() {
             std::thread::Builder::new()
                 .stack_size(8 << 20)
                 .spawn(move || ears(&handle))?;
-            if std::env::var_os("LEAP_PLANNER").is_none() {
+            // shortcut: Linux packages do not update themselves, add it with their first release.
+            if cfg!(windows) && std::env::var_os("LEAP_PLANNER").is_none() {
                 let handle = app.clone();
                 std::thread::spawn(move || update::keep(&handle));
             }

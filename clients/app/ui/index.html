@@ -32,7 +32,7 @@
         <p>To make things, Leap needs a coding agent. Plexar Harness is one: it works with your Plexar key and only changes files in the folder of the job.</p>
         <p class="small">A download of about 140 MB. If you prefer Codex or Claude Code, install that and ask again.</p>
         <div id="offerkey" hidden>
-          <label class="small" for="harnesskey">Your Plexar key, kept in Windows Credential Manager</label>
+          <label class="small" for="harnesskey">Your Plexar key, kept encrypted on this computer</label>
           <div class="field"><input id="harnesskey" type="password" autocomplete="off" spellcheck="false" />
             <button id="getharnesskey">Get a key</button></div>
         </div>
@@ -41,6 +41,13 @@
           <button id="notnow">Not now</button>
           <button id="install" class="solid">Install</button>
         </div>
+      </section>
+
+      <section id="teach" class="card" aria-label="Teach Leap your voice" hidden>
+        <p class="small">Read this aloud, then wait a moment. <span id="part"></span></p>
+        <p id="sentence" role="status"></p>
+        <p class="small">Leap keeps 256 numbers that describe your voice, not the recording, on this computer only.</p>
+        <div class="row"><button id="unteach">Cancel</button></div>
       </section>
 
       <section id="consent" class="card" hidden>
@@ -78,7 +85,7 @@
         <p id="setup" class="small">Choose who plans your tasks. If it needs a key, Leap checks the key before it keeps it.</p>
         <fieldset id="planners"><legend class="small">Who plans</legend></fieldset>
         <div id="keyrow" hidden>
-          <label class="small" for="key">API key, kept in Windows Credential Manager</label>
+          <label class="small" for="key">API key, kept encrypted on this computer</label>
           <div class="field"><input id="key" type="password" autocomplete="off" spellcheck="false" />
             <button id="getkey">Get a key</button></div>
         </div>
@@ -87,6 +94,11 @@
           <select id="maker"></select>
           <button id="more">Install Plexar Harness</button>
         </div>
+        <div id="voicerow" class="row">
+          <p id="voicenote" class="small"></p>
+          <button id="voice"></button>
+        </div>
+        <label id="aloudrow" class="check"><input id="aloud" type="checkbox" /> Read answers aloud</label>
         <p id="wrong" class="small bad" role="alert" hidden></p>
         <div class="row">
           <button id="back">Back</button>

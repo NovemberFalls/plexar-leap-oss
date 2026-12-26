@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
-use crate::planner::{OnText, Planner, SYSTEM, TICK, TURN_TIMEOUT};
+use crate::planner::{OnText, Planner, TICK, TURN_TIMEOUT, system};
 
 const PLEXAR_URL: &str = "https://llm.plexar.tech/v1";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
@@ -159,7 +159,7 @@ impl Api {
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image}},
                 {"type": "text", "text": text}]}));
             let mut body = json!({"model": self.model, "max_tokens": 4000, "stream": true, "messages": messages,
-                "system": [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]});
+                "system": [{"type": "text", "text": system(), "cache_control": {"type": "ephemeral"}}]});
             // Haiku 4.5 has no effort setting.
             if !self.model.contains("haiku-4") {
                 body["output_config"] = json!({"effort": "low"});
@@ -172,7 +172,7 @@ impl Api {
             }
             return body;
         }
-        messages.insert(0, json!({"role": "system", "content": SYSTEM}));
+        messages.insert(0, json!({"role": "system", "content": system()}));
         messages.push(json!({"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{image}"), "detail": "high"}},
             {"type": "text", "text": text}]}));

@@ -28,15 +28,19 @@ pub fn have_model() -> bool {
 
 /// Get the model once. `progress` gets the bytes so far; false cancels.
 pub fn download(progress: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
+    let to = model_path().ok_or("no home folder")?;
+    fetch(MODEL_URL, MODEL_SHA, MODEL_SIZE, &to, progress)
+}
+
+pub fn fetch(url: &str, sha: &str, size: u64, to: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
-    let to = model_path().ok_or("no home folder")?;
     let part = to.with_extension("part");
     let err = |e: &dyn std::fmt::Display| format!("the speech model could not be downloaded: {e}");
     std::fs::create_dir_all(to.parent().ok_or("no folder")?).map_err(|e| err(&e))?;
     // shortcut: a broken download starts over, resume when people hit that.
-    let mut body = ureq::get(MODEL_URL).call().map_err(|e| err(&e))?.into_body();
-    let mut from = body.with_config().limit(MODEL_SIZE + 1).reader();
+    let mut body = ureq::get(url).call().map_err(|e| err(&e))?.into_body();
+    let mut from = body.with_config().limit(size + 1).reader();
     let mut file = std::fs::File::create(&part).map_err(|e| err(&e))?;
     let (mut sum, mut got, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 20]);
     let whole = loop {
@@ -56,8 +60,8 @@ pub fn download(progress: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
     };
     drop(file);
     let hex: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let done = whole.and_then(|()| match hex == MODEL_SHA {
-        true => std::fs::rename(&part, &to).map_err(|e| err(&e)),
+    let done = whole.and_then(|()| match hex == sha {
+        true => std::fs::rename(&part, to).map_err(|e| err(&e)),
         false => Err("the speech model arrived damaged. Try again.".into()),
     });
     if done.is_err() {
@@ -217,14 +221,18 @@ pub fn is_stop(said: &str) -> bool {
     words.len() <= 3 && matches!(words.first(), Some(&"stop" | &"cancel"))
 }
 
-fn loudness(piece: &[f32]) -> f32 {
+pub fn loudness(piece: &[f32]) -> f32 {
     (piece.iter().map(|s| s * s).sum::<f32>() / piece.len().max(1) as f32).sqrt()
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub use engine::Engine;
+#[cfg(target_os = "linux")]
+pub use linux::{Mic, talk_key, typing};
 #[cfg(windows)]
-pub use win::{Engine, Mic, talk_key, typing};
+pub use win::{Mic, talk_key, typing};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl Mic {
     /// What is said while `held`, at most 30 s of it.
     pub fn while_held(&mut self, held: &dyn Fn() -> bool, level: &mut dyn FnMut(f32)) -> Result<Vec<f32>, String> {
@@ -287,26 +295,29 @@ impl Mic {
 pub fn engine_dir() -> PathBuf {
     std::env::var_os("PLEXAR_TRANSCRIBE_DLL_DIR")
         .map(PathBuf::from)
-        .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("transcribe")))
+        .or_else(|| {
+            let beside = std::env::current_exe().ok()?.parent()?.to_path_buf();
+            // Linux packages have programs in usr/bin and the rest in usr/lib.
+            Some(if cfg!(target_os = "linux") {
+                beside.with_file_name("lib").join("Plexar Leap/transcribe")
+            } else {
+                beside.join("transcribe")
+            })
+        })
         .unwrap_or_default()
 }
 
 #[cfg(windows)]
 mod win {
-    use std::ffi::{CStr, CString, c_char, c_void};
-
-    use windows::Win32::Foundation::{E_ACCESSDENIED, HMODULE};
+    use super::RATE;
+    use windows::Win32::Foundation::E_ACCESSDENIED;
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
         MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_RCONTROL};
-    use windows::core::{HSTRING, PCSTR};
-
-    use super::{Path, RATE};
 
     fn down(key: u16) -> bool {
         // SAFETY: a plain query.
@@ -394,6 +405,84 @@ mod win {
             let _ = unsafe { self.client.Stop() };
         }
     }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+mod engine {
+    use std::ffi::{CStr, CString, c_char, c_void};
+
+    use super::{Path, RATE};
+
+    #[cfg(target_os = "linux")]
+    use library::linux::{FILE, Library, find, open};
+    #[cfg(windows)]
+    use library::windows::{FILE, Library, find, open};
+
+    mod library {
+        #[cfg(windows)]
+        pub mod windows {
+            use std::ffi::CStr;
+            use std::path::Path;
+
+            use windows::Win32::Foundation::{FARPROC, HMODULE};
+            use windows::Win32::System::LibraryLoader::{
+                GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
+            };
+            use windows::core::{HSTRING, PCSTR};
+
+            pub const FILE: &str = "transcribe.dll";
+            pub type Library = HMODULE;
+
+            /// SAFETY: runs the library's own start-up code.
+            pub unsafe fn open(file: &Path) -> Result<Library, String> {
+                // SAFETY: the caller's.
+                unsafe { LoadLibraryExW(&HSTRING::from(file), None, LOAD_WITH_ALTERED_SEARCH_PATH) }
+                    .map_err(|e| e.message())
+            }
+
+            /// SAFETY: `lib` is loaded.
+            pub unsafe fn find(lib: Library, name: &CStr) -> FARPROC {
+                // SAFETY: the caller's.
+                unsafe { GetProcAddress(lib, PCSTR(name.as_ptr().cast())) }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        pub mod linux {
+            use std::ffi::{CStr, CString, c_char, c_int, c_void};
+            use std::path::Path;
+            use std::ptr::NonNull;
+
+            // In the C library every Rust program here is linked with.
+            unsafe extern "C" {
+                fn dlopen(file: *const c_char, how: c_int) -> *mut c_void;
+                fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+                fn dlerror() -> *const c_char;
+            }
+            const RTLD_NOW: c_int = 2;
+
+            pub const FILE: &str = "libtranscribe.so";
+            pub type Library = NonNull<c_void>;
+
+            /// SAFETY: runs the library's own start-up code.
+            pub unsafe fn open(file: &Path) -> Result<Library, String> {
+                let file = CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+                // SAFETY: a NUL-terminated path; `dlerror` is set after a failure.
+                unsafe {
+                    NonNull::new(dlopen(file.as_ptr(), RTLD_NOW)).ok_or_else(|| match dlerror() {
+                        e if e.is_null() => "no reason given".into(),
+                        e => CStr::from_ptr(e).to_string_lossy().into_owned(),
+                    })
+                }
+            }
+
+            /// SAFETY: `lib` is loaded.
+            pub unsafe fn find(lib: Library, name: &CStr) -> Option<NonNull<c_void>> {
+                // SAFETY: the caller's.
+                NonNull::new(unsafe { dlsym(lib.as_ptr(), name.as_ptr()) })
+            }
+        }
+    }
 
     type Handle = *mut c_void;
 
@@ -412,11 +501,10 @@ mod win {
     }
 
     /// SAFETY: `F` must be the export's real signature, as a function pointer.
-    unsafe fn export<F: Copy>(lib: HMODULE, name: &CStr) -> Result<F, String> {
+    unsafe fn export<F: Copy>(lib: Library, name: &CStr) -> Result<F, String> {
         // SAFETY: a loaded library and a NUL-terminated name; `F` is a pointer.
         unsafe {
-            let f = GetProcAddress(lib, PCSTR(name.as_ptr().cast()))
-                .ok_or_else(|| format!("the speech engine has no {}", name.to_string_lossy()))?;
+            let f = find(lib, name).ok_or_else(|| format!("the speech engine has no {}", name.to_string_lossy()))?;
             assert_eq!(size_of::<F>(), size_of_val(&f));
             Ok(std::mem::transmute_copy(&f))
         }
@@ -438,13 +526,11 @@ mod win {
         /// Load on a thread with 8 MB of stack: the graphics start-up needs it.
         pub fn load(dir: &Path, model: &Path) -> Result<Self, String> {
             let c = |p: &Path| CString::new(p.to_string_lossy().as_bytes()).map_err(|_| "a bad path".to_string());
-            let dll = dir.join("transcribe.dll");
             // SAFETY: signatures are those of the 0.6 binding, whose version and
             // struct sizes are checked before any struct is filled. Each params
             // buffer has the size the library asks for and is set by its init.
             unsafe {
-                let lib = LoadLibraryExW(&HSTRING::from(dll.as_path()), None, LOAD_WITH_ALTERED_SEARCH_PATH)
-                    .map_err(|e| format!("the speech engine did not load: {}", e.message()))?;
+                let lib = open(&dir.join(FILE)).map_err(|e| format!("the speech engine did not load: {e}"))?;
                 let version: unsafe extern "C" fn() -> *const c_char = export(lib, c"transcribe_version")?;
                 let version = text(version());
                 if !version.starts_with("0.6.") {
@@ -483,10 +569,10 @@ mod win {
                     "load its model",
                     load(c(model)?.as_ptr(), p.as_ptr().cast(), &mut e.model),
                 )?;
-                let open: unsafe extern "C" fn(Handle, *const c_void, *mut Handle) -> i32 =
+                let session: unsafe extern "C" fn(Handle, *const c_void, *mut Handle) -> i32 =
                     export(lib, c"transcribe_session_init")?;
                 let p = params(SESSION, c"transcribe_session_params_init")?;
-                check("open a session", open(e.model, p.as_ptr().cast(), &mut e.session))?;
+                check("open a session", session(e.model, p.as_ptr().cast(), &mut e.session))?;
                 // The first run compiles for the graphics card; pay for it now.
                 // Longer speech is a second program there.
                 for secs in [3, 12] {
@@ -519,6 +605,95 @@ mod win {
                     (self.model_free)(self.model);
                 }
             }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::Read;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+    use super::RATE;
+    pub use crate::linux::{talk_key, typing};
+
+    /// The default microphone, as 16 kHz mono, from the desktop's own recorder.
+    pub struct Mic {
+        recorder: Child,
+        sound: Receiver<Vec<f32>>,
+    }
+
+    impl Mic {
+        pub fn open() -> Result<Self, String> {
+            let rate = RATE.to_string();
+            // PulseAudio (PipeWire answers to it too), PipeWire, ALSA.
+            let tools: [(&str, &[&str]); 3] = [
+                (
+                    "parec",
+                    &[
+                        "--raw",
+                        "--format=float32le",
+                        "--channels=1",
+                        "--latency-msec=30",
+                        "--rate",
+                        &rate,
+                    ],
+                ),
+                ("pw-record", &["--format=f32", "--channels=1", "--rate", &rate, "-"]),
+                (
+                    "arecord",
+                    &["-q", "-t", "raw", "-f", "FLOAT_LE", "-c", "1", "-r", &rate],
+                ),
+            ];
+            let mut recorder = (tools.iter())
+                .find_map(|(tool, args)| {
+                    let mut cmd = Command::new(tool);
+                    cmd.args(*args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null());
+                    cmd.spawn().ok()
+                })
+                .ok_or("the microphone needs parec, from the package pulseaudio-utils")?;
+            let mut out = recorder.stdout.take().ok_or("the recorder has no output")?;
+            let (tx, sound) = channel();
+            std::thread::spawn(move || {
+                let (mut buf, mut have) = ([0u8; 4096], 0);
+                while let Ok(n) = out.read(&mut buf[have..]) {
+                    if n == 0 {
+                        return;
+                    }
+                    have += n;
+                    let whole = have / 4 * 4;
+                    let samples = buf[..whole].chunks_exact(4);
+                    let samples = samples.map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    if tx.send(samples.collect()).is_err() {
+                        return;
+                    }
+                    buf.copy_within(whole..have, 0);
+                    have -= whole;
+                }
+            });
+            Ok(Mic { recorder, sound })
+        }
+
+        /// Add what came in since the last call.
+        pub fn read(&mut self, to: &mut Vec<f32>) -> Result<(), String> {
+            loop {
+                match self.sound.try_recv() {
+                    Ok(part) => to.extend(part),
+                    Err(TryRecvError::Empty) => return Ok(()),
+                    Err(TryRecvError::Disconnected) => return Err("the microphone stopped, or there is none".into()),
+                }
+            }
+        }
+    }
+
+    impl Drop for Mic {
+        fn drop(&mut self) {
+            let _ = self.recorder.kill();
+            let _ = self.recorder.wait();
         }
     }
 }
@@ -594,7 +769,7 @@ mod tests {
 
     /// `LEAP_VOICE_MODEL=x.gguf LEAP_VOICE_WAVS=dir PLEXAR_TRANSCRIBE_DLL_DIR=dir
     /// cargo test -p plexar-leap voice -- --ignored --nocapture`
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     #[ignore = "needs the speech engine, its model and sound files"]
     fn it_hears_words() {
@@ -628,11 +803,11 @@ mod tests {
     }
 
     /// Opens the microphone for half a second; the sound is thrown away.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     #[ignore = "opens the microphone"]
     fn the_microphone_gives_sound() {
-        let mut mic = win::Mic::open().unwrap();
+        let mut mic = Mic::open().unwrap();
         let mut all = Vec::new();
         for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(10));

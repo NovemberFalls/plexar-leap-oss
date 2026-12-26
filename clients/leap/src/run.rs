@@ -49,9 +49,29 @@ fn parts(job: &Job) -> Result<Parts, String> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn parts(job: &Job) -> Result<Parts, String> {
+    use leap_linux::display::{DisplayServer, detect};
+    if detect(&|k| std::env::var(k).ok()) == DisplayServer::Wayland {
+        return Err(
+            "Leap cannot work on a Wayland desktop yet: choose an \"Xorg\" or \"X11\" session when you log in".into(),
+        );
+    }
+    let real = leap_linux::real_backends(job.mode, job.app.as_deref(), true)?;
+    let mut monitor = leap_linux::user_monitor(leap_linux::require_monitor(job.mode, real.monitor)?);
+    let desktop = crate::linux::LinuxDesktop::new(real.target)?;
+    Ok(Parts {
+        target: real.target,
+        backends: real.backends,
+        monitor: Box::new(move || monitor()),
+        // Moving windows brings them forward; background work must not.
+        desktop: (job.mode != Mode::Background).then(|| Box::new(desktop) as Box<dyn Desktop>),
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn parts(_: &Job) -> Result<Parts, String> {
-    Err("Leap runs on Windows only; --fake works anywhere".into())
+    Err("Leap runs on Windows and Linux only; --fake works anywhere".into())
 }
 
 /// The display that shows the largest part of the app's topmost window.
@@ -98,7 +118,7 @@ pub fn run(
         parts(job)?
     };
     let mut cfg = ClientConfig::new("plexar-leap");
-    cfg.platform = Some("windows".into());
+    cfg.platform = Some(if cfg!(target_os = "linux") { "linux" } else { "windows" }.into());
     cfg.mode = job.mode;
     cfg.drive_consent = job.mode == Mode::Drive;
     if let (Some(name), Some(binding)) = (&job.app, target) {
@@ -186,12 +206,15 @@ pub fn run(
 #[cfg(windows)]
 use crate::desktop::{front_app, front_display};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+use crate::linux::{front_app, front_display};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn front_app() -> Option<TargetBinding> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn front_display() -> Option<u32> {
     None
 }

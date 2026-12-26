@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
-use crate::planner::{JsonLines, OnText, Planner, SYSTEM, TURN_TIMEOUT, empty_dir, find_exe, quiet};
+use crate::planner::{JsonLines, OnText, Planner, TURN_TIMEOUT, empty_dir, find_exe, quiet, system};
 
 /// Variables that would move the CLI from the subscription to a billed key or
 /// to another server.
@@ -106,7 +106,7 @@ impl Claude {
             .args(["--include-partial-messages", "--verbose", "--no-session-persistence"])
             // No tools, no MCP servers, no settings: it can only write text.
             .args(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
-            .args(["--system-prompt", SYSTEM])
+            .args(["--system-prompt", &system()])
             .current_dir(empty_dir()?);
         if !self.model.contains("haiku") {
             cmd.args(["--effort", "low"]);

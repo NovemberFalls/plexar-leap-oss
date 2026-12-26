@@ -34,10 +34,34 @@ function working(on) {
 
 function card(name) {
   name ??= now.agreed ? null : "consent";
-  for (const id of ["guide", "settings", "consent", "offer"]) show(id, id === name);
+  if (!$("teach").hidden && name !== "teach") invoke("learn", { on: false });
+  for (const id of ["guide", "settings", "consent", "offer", "teach"]) show(id, id === name);
   show("answer", false);
   $("gear").ariaExpanded = String(name === "settings");
   invoke("reading", { on: !!name });
+}
+
+// Only voices on this computer: the others send the text to Microsoft.
+// Some Linux web views have none, or no voices: answers are only shown there.
+const speech = window.speechSynthesis;
+const voice = () => {
+  const own = (speech?.getVoices() ?? []).filter((v) => v.localService);
+  return own.find((v) => v.lang.startsWith("en") && v.default) ?? own.find((v) => v.lang.startsWith("en"));
+};
+speech?.getVoices(); // the first call only loads them
+
+function hush() {
+  speech?.cancel();
+  invoke("talks", { seconds: 0 });
+}
+
+async function speak(text) {
+  if (!now.aloud || !voice()) return;
+  const words = Object.assign(new SpeechSynthesisUtterance(text), { voice: voice(), rate: 1.1 });
+  words.onend = words.onerror = () => speech.pending || invoke("talks", { seconds: 0 });
+  // Leap stops listening first. If the end is never told, it listens again after that time.
+  await invoke("talks", { seconds: 5 + Math.ceil(($("said").textContent.length || text.length) / 9) });
+  speech.speak(words);
 }
 
 function answer(text) {
@@ -46,6 +70,8 @@ function answer(text) {
   $("said").textContent = before + text;
   show("answer");
   invoke("reading", { on: true });
+  // A folder is for the eyes.
+  speak(text.split(/\n\n(?=[A-Z]:\\)/)[0]);
 }
 
 function settings(open) {
@@ -71,6 +97,13 @@ function settings(open) {
   maker.value = now.makers.includes(now.maker) ? now.maker : "";
   maker.disabled = !now.makers.length;
   show("more", !now.makers.includes("Plexar Harness"));
+  $("aloud").checked = now.aloud;
+  $("voicenote").textContent = now.voice ? "Always listen follows only your voice" : "Always listen follows anyone it hears";
+  $("voice").textContent = now.voice ? "Forget my voice" : "Follow only me";
+  $("voice").disabled = !now.agreed;
+  show("voicerow", now.windows);
+  show("makerrow", now.windows);
+  show("aloudrow", now.windows || !!voice());
   picked();
 }
 
@@ -119,7 +152,10 @@ $("close").onclick = () => {
   invoke("quit");
 };
 
-$("read").onclick = () => card(null);
+$("read").onclick = () => {
+  hush();
+  card(null);
+};
 $("how").onclick = guide;
 $("notes").onclick = () => invoke("show_notes").catch(fail);
 $("errors").onclick = () => invoke("show_errors").catch(fail);
@@ -143,6 +179,27 @@ $("save").onclick = async () => {
   }
   $("save").disabled = false;
   $("save").textContent = "Save";
+};
+$("aloud").onchange = () => {
+  now.aloud = $("aloud").checked;
+  if (!now.aloud) hush();
+  invoke("aloud", { on: now.aloud }).catch(fail);
+};
+$("voice").onclick = async () => {
+  if (now.voice) {
+    await invoke("forget_voice").catch(fail);
+    now = await invoke("state");
+    return settings(true);
+  }
+  hush();
+  $("part").textContent = "";
+  $("sentence").textContent = "One moment";
+  card("teach");
+  invoke("learn", { on: true });
+};
+$("unteach").onclick = () => {
+  settings(true);
+  idle();
 };
 $("maker").onchange = () => {
   now.maker = $("maker").value;
@@ -173,6 +230,7 @@ $("install").onclick = async () => {
 $("ok").onclick = () => invoke("agree").then(() => load()).catch(fail);
 
 $("halt").onclick = () => {
+  hush();
   say("Stopping");
   invoke("stop");
 };
@@ -197,12 +255,32 @@ listen("voice", ({ payload: v }) => {
   if ("level" in v) return $("mic").style.setProperty("--level", Math.min(1, Math.sqrt(v.level) * 2.5));
   if ("get" in v) say(`Downloading the speech model, once: ${v.get}% of 2.4 GB`);
   if (v.load) say("Starting the speech model");
+  if (v.hush) hush();
+  if (v.teach) {
+    $("sentence").textContent = v.teach;
+    $("part").textContent = v.part;
+    say("Listening");
+  }
+  if (v.learned) {
+    now.voice = true;
+    card(null);
+    say("Leap knows your voice now");
+  }
+  if (v.unlearned) {
+    settings(true);
+    say(v.unlearned, true);
+  }
+  if (v.stranger) say("I only follow the voice I know");
   if (v.idle) idle();
   if (v.listen) say("Listening");
   if (v.think) say("Understanding");
   if (v.nothing) say("I heard nothing.");
   if (v.error) say(v.error, true);
   if (v.logged) say(v.logged);
+  if (v.reminder) {
+    say(v.reminder);
+    speak(v.reminder);
+  }
   if ("awake" in v) {
     now.awake = v.awake;
     idle();
@@ -221,6 +299,7 @@ listen("offer", () => offer().catch(fail));
 listen("install", ({ payload }) => say(payload < 100 ? `Downloading Plexar Harness: ${payload}%` : "Installing Plexar Harness"));
 
 listen("begin", ({ payload }) => {
+  hush();
   settings(false);
   steps = 0;
   working(true);
@@ -238,6 +317,7 @@ listen("done", ({ payload }) => {
   say(payload.text, !payload.ok && !payload.text.startsWith("stopped"));
   // Some planners put their whole answer in done.
   if ($("status").scrollWidth > $("status").clientWidth) answer(payload.text);
+  else if (payload.text.startsWith("unclear: ")) speak(payload.text.slice(9));
 });
 
 new ResizeObserver(() => invoke("fit", { height: $("bar").offsetHeight })).observe($("bar"));

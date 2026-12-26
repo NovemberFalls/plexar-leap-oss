@@ -167,6 +167,9 @@ const EASY: &[&[&str]] = &[
     &["control", "i"],
     &["control", "u"],
     &["control", "y"],
+    &["mute"],
+    &["volumedown"],
+    &["volumeup"],
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,7 +245,7 @@ pub struct Floor {
 impl Default for Floor {
     fn default() -> Self {
         Floor {
-            rules: Rules::new(Platform::Windows),
+            rules: Rules::new(Platform::host()),
             searching: false,
         }
     }

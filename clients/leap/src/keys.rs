@@ -1,5 +1,5 @@
-//! API keys: an environment variable, else Windows Credential Manager, where
-//! Windows keeps them encrypted for this user.
+//! API keys: an environment variable, else the system's own key store, which
+//! keeps them encrypted for this user.
 
 pub fn get(name: &str) -> Option<String> {
     std::env::var(name)
@@ -8,7 +8,10 @@ pub fn get(name: &str) -> Option<String> {
         .or_else(|| stored(name))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use leap_linux::secret::{remove, save, stored};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn stored(_: &str) -> Option<String> {
     None
 }

@@ -100,7 +100,8 @@ fn is_command(line: &str) -> bool {
         "window" => rest
             .strip_prefix('W')
             .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())),
-        "open" | "say" | "done" => rest.starts_with('"'),
+        "open" | "say" | "done" | "stock" | "stats" | "data" => rest.starts_with('"'),
+        "chart" => rest.starts_with('{'),
         "type" => rest.starts_with(['"', '#']),
         "click" | "double" | "move" | "drag" | "scroll" | "stroke" | "grid" | "checks" | "wait" => {
             rest.starts_with(|c: char| c.is_ascii_digit())

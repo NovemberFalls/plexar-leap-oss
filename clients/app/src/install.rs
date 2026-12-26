@@ -38,6 +38,9 @@ fn check(file: &[u8], name: &str, signature: &str) -> Result<(), String> {
 
 /// Download, check and install it. `tell` gets the percentage.
 pub fn harness(tell: &dyn Fn(u64)) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("there is no Plexar Harness for Linux yet".into());
+    }
     let http: ureq::Agent = (ureq::Agent::config_builder())
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(30 * 60)))

@@ -120,6 +120,10 @@ impl Ui for Terminal {
         Answer::No
     }
 
+    fn panel(&mut self, panel: serde_json::Value) {
+        println!("Chart: {}", panel["title"].as_str().unwrap_or("closed"));
+    }
+
     fn code(&mut self, job: &str) -> Result<String, String> {
         let who =
             Agent::pick(&std::env::var("LEAP_AGENT").unwrap_or_default()).ok_or("no coding agent is installed")?;

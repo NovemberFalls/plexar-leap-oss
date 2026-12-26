@@ -16,6 +16,10 @@ pub struct Frame {
     pub owner: Option<TargetBinding>,
 }
 
+/// `Accessibility::act` with `Insert`: the field refuses text set from outside,
+/// as web pages do on Linux. In drive mode it is focused and typed into instead.
+pub const NOT_TAKEN: &str = "bad_command: the field did not take the text";
+
 pub trait Capture {
     /// Re-read the display layout before bounds are used for a frame
     /// (#748). Default: no-op for backends that already read live
@@ -33,6 +37,11 @@ pub trait Capture {
     /// (the Wayland portal hands over finished frames).
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
         Vec::new()
+    }
+    /// Private mode: password manager windows when only `target_pid`'s own
+    /// windows can cover its vaults. Default: same as `password_manager_windows`.
+    fn password_manager_windows_for(&self, _target_pid: Option<u32>) -> Vec<[f64; 4]> {
+        self.password_manager_windows()
     }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set,
     /// with `plan.hide` blacked out (`privacy::black_out`) before encoding.

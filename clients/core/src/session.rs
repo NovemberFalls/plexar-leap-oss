@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, NOT_TAKEN};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -375,7 +375,10 @@ impl<T: Transport> Client<T> {
         };
         if self.cfg.hide_password_managers {
             // Read before the grab; the backend reads again after it (CapturePlan::hidden_after_grab).
-            plan.hide = privacy::hidden_rects(&self.b.capture.password_manager_windows(), plan.region);
+            plan.hide = privacy::hidden_rects(
+                &self.b.capture.password_manager_windows_for(plan.target_pid),
+                plan.region,
+            );
             plan.hide_password_managers = true;
         }
         // Commands run in this same loop, so every input acknowledged so far
@@ -866,7 +869,18 @@ impl<T: Transport> Client<T> {
             let via = self.post(&c.cmd_id, &events, self.binding())?;
             return Ok(json!({ "via": via, "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
+        let via = match (self.b.ax.act(target, &current, &action), &action) {
+            // Not with a new line or tab: those keys submit or leave the field.
+            (Err(e), AxAction::Insert(text))
+                if e == NOT_TAKEN && self.cfg.mode == Mode::Drive && !text.contains(char::is_control) =>
+            {
+                self.b.ax.act(target, &current, &AxAction::Focus)?;
+                self.secure_focus = false;
+                let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
+                self.post(&c.cmd_id, &events, self.binding())?
+            }
+            (done, _) => done?,
+        };
         self.secure_focus = secure;
         Ok(json!({ "via": via, "element": read_back }))
     }

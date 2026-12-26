@@ -13,3 +13,7 @@ serde_json.workspace = true
 tungstenite.workspace = true
 leap-protocol.workspace = true
 getrandom.workspace = true
+
+[dev-dependencies]
+# Test only: the key names here must match the ones in leap-lines.
+leap-lines.workspace = true

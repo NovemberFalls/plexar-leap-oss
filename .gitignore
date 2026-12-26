@@ -17,4 +17,5 @@ dist/
 *.sqlite
 target/
 clients/app/transcribe/
+clients/app/transcribe-linux/
 .wrangler/

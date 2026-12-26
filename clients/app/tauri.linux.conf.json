@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "Plexar Leap",
+        "width": 480,
+        "height": 42,
+        "resizable": true,
+        "maximizable": false,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": true,
+        "visible": false
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["deb"],
+    "resources": { "transcribe-linux/": "transcribe/" },
+    "linux": {
+      "deb": { "depends": ["at-spi2-core", "pulseaudio-utils", "libnotify-bin", "xdg-utils", "libvulkan1"] }
+    }
+  }
+}

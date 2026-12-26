@@ -242,6 +242,10 @@ impl Desktop for Desk {
         self.0.lock().unwrap().push(format!("{id} {what:?}"));
         Ok("there".into())
     }
+    fn media(&mut self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push(format!("media {key}"));
+        Ok(())
+    }
     fn read(&mut self) -> Result<String, String> {
         self.0.lock().unwrap().push("read".into());
         Ok("Oil fell.".into())
@@ -514,6 +518,7 @@ fn text_the_client_holds_back_is_typed_after_a_yes() {
 fn a_short_command_needs_no_planner() {
     for (said, want) in [
         ("said: Open Paint.", "open paint"),
+        ("said: Next song", "media next"),
         ("said: Put it on the left", "W1 Fill([0.0, 0.0, 0.5, 1.0])"),
     ] {
         let (r, did) = desk(&[said], Answer::Yes);

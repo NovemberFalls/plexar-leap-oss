@@ -1,11 +1,11 @@
 # Plexar Leap
 
-Tell Windows what you want done, and Leap does it: it opens apps, moves and sizes windows, clicks and types. It is a
+Tell your computer what you want done, and Leap does it: it opens apps, moves and sizes windows, clicks and types. It is a
 small glass bar on your screen.
 
 ![Paint with a chessboard that Leap drew, and the Leap bar](docs/images/leap.png)
 
-> Early version, Windows 10 and 11 only. Leap acts without asking first: read [Safety](#safety).
+> Early version, for Windows 10 and 11, and [Linux with X11](#linux). Leap acts without asking first: read [Safety](#safety).
 
 1. Get the [installer](https://leap.plexar.tech/PlexarLeapSetup.exe) and run it. It is not code-signed yet, so Windows
    may ask: More info, then Run anyway.
@@ -59,12 +59,40 @@ Settings, App notes opens `~/.plexar-leap/apps`. The text in `NAME.md`, where NA
 Games, remote desktops and apps that draw their own controls work from the picture only, and less well. If you make an
 app: give every button a unique accessible name, use real buttons, expose their state, and offer shortcuts.
 
+## Questions with numbers
+
+"Show me QQQ and where it is trending", "how tall were men and women in the US over the years", "chart this table": Leap
+gets the numbers, does the sums itself and shows a chart beside what you are reading. Prices come from Yahoo Finance,
+which can stop offering them; public statistics from [Our World in Data](https://ourworldindata.org). Other numbers come from the page on your screen.
+A chart says so when the model read its numbers from the picture. Nothing in it is advice to buy or sell.
+
+## Linux
+
+For Ubuntu 22.04 to 24.04 and Debian 12 and 13, on a 64-bit Intel or AMD processor, with 4 GB of free memory:
+
+1. Log out. At the login screen, click the gear and choose "Ubuntu on Xorg" or "GNOME on Xorg". Leap does not work on Wayland yet.
+   Ubuntu 25.10 and later have no such choice in their standard desktop; Xfce and other X11 desktops work there.
+2. Get the [package](https://leap.plexar.tech/PlexarLeap.deb) and install it: `sudo apt install ./PlexarLeap*.deb`.
+3. Start Plexar Leap from your apps and follow its steps.
+
+New versions do not install themselves on Linux. Not there yet: coding agents, "Follow only me", and answers aloud on most
+systems. Let Leap open Chrome or Chromium itself: one that was open already does not show it the buttons on a page.
+It was tested on virtual screens; tell us how it does on yours.
+
 ## Voice
 
 English only. The first start downloads a 2.4 GB speech model (Cohere Transcribe 2, Apache-2.0), pinned and checked. After
 that, speech becomes text on your computer: no sound is saved or sent. It uses the graphics card, about 2.4 GB of its
 memory while Leap is open, or the processor when there is none. A 4-second command took under 0.1 s on an RTX 3090,
 0.2 s on a GTX 1070 and about 0.8 s on the processor. The first start on a graphics card takes some seconds longer.
+
+Answers are read aloud by a voice that is part of Windows; turn that off in Settings. Leap does not listen while it talks:
+hold right Ctrl to interrupt it. "Volume up", "mute", "pause the music" and "next song" work at once, without a model.
+So does "remind me in ten minutes to call Sam": Windows shows the reminder, even when Leap is closed.
+
+With Always listen on, Leap can follow only you: Settings, Follow only me, and read three sentences. It keeps 256 numbers
+that describe your voice, on your computer. This keeps the television and other people out. It is no lock: a recording of
+you passes, and so does anything shorter than 0.8 s. Anyone can say "stop", and holding the key works for everyone.
 
 ## Writing
 
@@ -129,20 +157,22 @@ npx @tauri-apps/cli@2 build                          # the installer
 ```
 
 A build of your own still takes updates from `leap.plexar.tech`; change `plugins.updater` in `tauri.conf.json` for a
-fork. On Linux the engine builds, passes its tests and runs with `leap --fake`; there is no real screen or mouse
-support.
+fork. For Linux, `clients/app/fetch-transcribe.sh` gets the speech engine, and `npx @tauri-apps/cli@2 build` makes the
+package; build it on Debian 12 or Ubuntu 22.04.
 
 | Folder | What it is |
 |---|---|
 | `clients/app` | the bar (Tauri), voice, settings, updates |
 | `clients/leap` | the engine: planners, prompt, instant commands, apps and windows, notes |
-| `clients/windows` | screen capture, accessibility, mouse and keyboard |
+| `clients/windows`, `clients/linux` | screen capture, accessibility, mouse and keyboard |
 | `clients/core`, `clients/protocol`, `clients/brain` | session, safety rules, the command lines and their parser |
 
 ## Credits
 
 Leap is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and contributors.
 `clients/app` and `clients/leap` are new; the other crates are Freefall's, renamed and changed. Speech uses
-[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT) and Cohere Transcribe 2 (Apache-2.0).
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT) and Cohere Transcribe 2 (Apache-2.0). Voices are told apart by
+[WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s ResNet34 model, trained on VoxCeleb (CC BY 4.0), an idea from
+[OpenUltron](https://github.com/codeWithNitish01/OpenUltron).
 
 MIT licence, see [LICENSE](LICENSE). Not made or endorsed by Anthropic, OpenAI or Microsoft.

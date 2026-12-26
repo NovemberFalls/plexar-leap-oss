@@ -124,6 +124,20 @@ impl Planner for Swallowed {
     }
 }
 
+fn edge(page: &std::path::Path, dir: &std::path::Path) -> std::process::Child {
+    std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        .arg(format!("--app=file:///{}", page.display()).replace('\\', "/"))
+        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+        .args([
+            "--no-first-run",
+            "--disable-extensions",
+            "--disable-sync",
+            "--edge-skip-compat-layer-relaunch",
+        ])
+        .spawn()
+        .unwrap()
+}
+
 #[test]
 #[ignore = "uses the real desktop"]
 fn text_a_page_swallows_is_noticed() {
@@ -134,17 +148,7 @@ fn text_a_page_swallows_is_noticed() {
     let html = "<title>LeapReadback</title><textarea style='position:fixed;inset:0;width:100%;height:100%' \
         oninput=\"value=value.replace(/q/g,'')\"></textarea>";
     std::fs::write(&page, html).unwrap();
-    let mut edge = std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-        .arg(format!("--app=file:///{}", page.display()).replace('\\', "/"))
-        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
-        .args([
-            "--no-first-run",
-            "--disable-extensions",
-            "--disable-sync",
-            "--edge-skip-compat-layer-relaunch",
-        ])
-        .spawn()
-        .unwrap();
+    let mut edge = edge(&page, &dir);
     std::thread::sleep(std::time::Duration::from_secs(6));
     let job = Job {
         mode: Mode::Drive,
@@ -153,6 +157,65 @@ fn text_a_page_swallows_is_noticed() {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let done = run(&job, &mut Swallowed(0), Yes, "test", &stop, &mut |n| println!("{n}"));
+    let _ = edge.kill();
+    let _ = edge.wait();
+    assert_eq!(done, Ok("done: right".into()));
+}
+
+/// Reads Dana's message in the made-up inbox and leaves an answer unsent.
+struct Mail(u32);
+
+impl Planner for Mail {
+    fn name(&self) -> String {
+        "script".into()
+    }
+    fn recipient(&self) -> Option<String> {
+        None
+    }
+    fn plan(&mut self, _: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
+        let open: Vec<&str> = text.lines().filter(|l| l.starts_with('W')).collect();
+        let page = open.iter().position(|l| l.contains("Test Mail"));
+        let control = |name: &str| {
+            let line = text.lines().find(|l| l.starts_with('#') && l.contains(name))?;
+            line.split(' ').next()
+        };
+        self.0 += 1;
+        println!("    turn {}: test inbox at {page:?}", self.0);
+        let reply = match (self.0, page) {
+            (1, Some(i)) => format!("window {} maximize\n", open[i].split(' ').next().unwrap()),
+            // Never press or type in a window of the user.
+            (2, Some(0)) => control("Dana Reyes").map_or("done \"no Dana\"\n".into(), |n| format!("press {n}\nread\n")),
+            (3, Some(0)) if text.contains("bring the September figures") => {
+                control("Reply").map_or("done \"no Reply\"\n".into(), |n| format!("press {n}\n"))
+            }
+            (4, Some(0)) => "type \"Thursday at ten works for me.\"\n".into(),
+            (5, Some(0)) if open[0].contains("[opened Dana; draft 29; sent no]") => "done \"right\"\n".into(),
+            _ => format!(
+                "done \"off: {}\"\n",
+                page.map_or("no inbox", |i| open[i]).replace('"', "'")
+            ),
+        };
+        on_text(&reply);
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "uses the real desktop"]
+fn mail_is_read_and_a_draft_is_not_sent() {
+    leap_windows::win::init().unwrap();
+    let dir = std::env::temp_dir().join(format!("leap-mail-{}", std::process::id()));
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/mail-test.html");
+    let page = page.canonicalize().unwrap().to_string_lossy().replace(r"\\?\", "");
+    let mut edge = edge(page.as_ref(), &dir);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let job = Job {
+        mode: Mode::Drive,
+        app: None,
+        fake: false,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = run(&job, &mut Mail(0), Yes, "test", &stop, &mut |n| println!("{n}"));
     let _ = edge.kill();
     let _ = edge.wait();
     assert_eq!(done, Ok("done: right".into()));
@@ -268,6 +331,7 @@ fn the_vault_stays_out() {
             keep: None,
             windows: None,
             hide: Vec::new(),
+            target_pid: None,
             hide_password_managers: true,
         };
         std::fs::write(format!("{file}{n}.jpg"), capture.grab(1, &plan).unwrap().jpeg).unwrap();

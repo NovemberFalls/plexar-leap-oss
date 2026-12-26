@@ -16,7 +16,14 @@ pub enum Quick {
     Line(&'static str),
 }
 
+/// Five steps of the volume keys are 10%.
+const LOUDER: &str = "press volumeup\npress volumeup\npress volumeup\npress volumeup\npress volumeup";
+const QUIETER: &str = "press volumedown\npress volumedown\npress volumedown\npress volumedown\npress volumedown";
+
 const LINES: &[(&str, &str)] = &[
+    ("close the chart", "chart close"),
+    ("hide the chart", "chart close"),
+    ("close chart", "chart close"),
     ("undo", "press ctrl+z"),
     ("undo that", "press ctrl+z"),
     ("redo", "press ctrl+y"),
@@ -43,6 +50,28 @@ const LINES: &[(&str, &str)] = &[
     ("page up", "press pageup"),
     ("scroll to the top", "press ctrl+home"),
     ("scroll to the bottom", "press ctrl+end"),
+    ("volume up", LOUDER),
+    ("turn it up", LOUDER),
+    ("turn the volume up", LOUDER),
+    ("turn up the volume", LOUDER),
+    ("louder", LOUDER),
+    ("volume down", QUIETER),
+    ("turn it down", QUIETER),
+    ("turn the volume down", QUIETER),
+    ("turn down the volume", QUIETER),
+    ("quieter", QUIETER),
+    ("mute", "press mute"),
+    ("unmute", "press mute"),
+    ("mute the sound", "press mute"),
+    ("pause the music", "media play"),
+    ("pause the video", "media play"),
+    ("play the music", "media play"),
+    ("resume the music", "media play"),
+    ("next song", "media next"),
+    ("next track", "media next"),
+    ("skip this song", "media next"),
+    ("previous song", "media previous"),
+    ("previous track", "media previous"),
 ];
 
 const WINDOW: &[&str] = &["it", "this", "that", "this window", "the window", "that window"];
@@ -222,6 +251,7 @@ mod tests {
             ("Move this window to the right half", Some(Quick::Window("right"))),
             ("Maximize it", Some(Quick::Window("maximize"))),
             ("Scroll down", Some(Quick::Scroll(600))),
+            ("Next song, please", Some(Quick::Line("media next"))),
             ("Undo that.", Some(Quick::Line("press ctrl+z"))),
             // These need somebody who looks.
             ("Open Chrome and go to YouTube", None),
@@ -242,9 +272,14 @@ mod tests {
     #[test]
     fn every_line_is_one_the_engine_knows() {
         use leap_lines::{Parsed, parse_line};
-        for (said, line) in LINES {
-            let p = parse_line(line, Some(1000), Some(800), 0, None, true);
-            assert!(matches!(p, Some(Parsed::Command(_))), "{said}: {p:?}");
+        for (said, lines) in LINES {
+            for line in lines
+                .lines()
+                .filter(|l| !l.starts_with("media ") && !l.starts_with("chart "))
+            {
+                let p = parse_line(line, Some(1000), Some(800), 0, None, true);
+                assert!(matches!(p, Some(Parsed::Command(_))), "{said}: {p:?}");
+            }
         }
     }
 

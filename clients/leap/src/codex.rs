@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
-use crate::planner::{JsonLines, OnText, Planner, SYSTEM, TURN_TIMEOUT, empty_dir, find_exe, quiet};
+use crate::planner::{JsonLines, OnText, Planner, TURN_TIMEOUT, empty_dir, find_exe, quiet, system};
 
 /// Turned off when this Codex has them (it refuses unknown names).
 const DISABLE: &[&str] = &[
@@ -187,7 +187,7 @@ impl Codex {
             return Ok(t.clone());
         }
         let mut p = json!({
-            "baseInstructions": SYSTEM, "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": true,
+            "baseInstructions": system(), "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": true,
             "config": {"web_search": "disabled"}, "cwd": empty_dir()?,
         });
         if !self.model.is_empty() {
