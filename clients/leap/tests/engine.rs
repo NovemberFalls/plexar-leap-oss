@@ -142,7 +142,12 @@ fn run_late(
         if said.is_some() {
             script.turns.remove(0);
         }
-        let _ = out_tx.send(e.run(&mut First::new(quick, &mut script), "do it"));
+        // Or "task: ...", which the planner gets.
+        let task = script.turns.first().and_then(|t| t.strip_prefix("task: "));
+        if task.is_some() {
+            script.turns.remove(0);
+        }
+        let _ = out_tx.send(e.run(&mut First::new(quick, &mut script), task.unwrap_or("do it")));
     });
     let mut c = Client::new(cfg, a, backends);
     c.start(Duration::from_secs(5)).unwrap();
@@ -150,7 +155,7 @@ fn run_late(
     let outcome = loop {
         if !desk.posted.borrow().is_empty() {
             let since = *acted.get_or_insert_with(Instant::now);
-            if since.elapsed() > Duration::from_millis(500) {
+            if since.elapsed() > Duration::from_millis(200) {
                 desk.tree.borrow_mut().extend(late.take());
             }
         }
@@ -635,6 +640,16 @@ fn a_page_cannot_make_leap_send_what_nobody_asked_for() {
     }
 }
 
+/// Found in a review: the client held the text back, and the app said yes by itself.
+#[test]
+fn text_for_a_focused_password_field_needs_a_real_yes() {
+    let mut secret = node("password", "", 300);
+    (secret.secure, secret.focused) = (true, true);
+    let r = run_with(Mode::Drive, &["type \"hello\"\n"], Answer::No, None, vec![secret]);
+    assert_eq!(r.asked, ["type \"hello\""]);
+    assert!(r.desk.posted.borrow().is_empty());
+}
+
 /// They take half a second to read: once when the task begins and once after each turn.
 #[test]
 fn controls_are_read_once_when_the_screen_has_settled() {
@@ -752,6 +767,29 @@ fn done_counts_right_after_a_window_moved() {
     ] {
         let (r, _) = desk(&[turn, "done \"seen\"\n"], Answer::Yes);
         assert_eq!(r.outcome, Ok("done: seen".into()), "{turn}");
+    }
+}
+
+/// Logged: "put it full screen" took 2.9 s, and then 1.5 s more for the model to say that it was done.
+#[test]
+fn a_window_in_its_place_needs_no_second_answer() {
+    let place = |task: &'static str, turn: &'static str| {
+        let turns = [task, turn, "done \"seen\"\n"];
+        run_on(
+            Mode::Drive,
+            &turns,
+            Answer::Yes,
+            Some(Box::new(Desk(Default::default()))),
+        )
+    };
+    let r = place("task: move the notes over to the right", "window W1 right\n");
+    assert_eq!((r.outcome, r.prompts.len()), (Ok("done: OK".into()), 1));
+    for (task, turn) in [
+        ("task: click on connect", "window W1 maximize\n"),
+        ("task: put the notes in front", "window W1 front\n"),
+        ("task: put it left and open Paint", "window W1 left\n"),
+    ] {
+        assert_eq!(place(task, turn).outcome, Ok("done: seen".into()), "{task}");
     }
 }
 

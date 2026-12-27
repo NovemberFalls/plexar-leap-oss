@@ -841,6 +841,16 @@ fn split(app: &AppHandle, heard: &Receiver<Said>) {
             }
             continue;
         }
+        if now.over
+            && !steps.any()
+            && let Some(parts) = steps::simple(&now.text)
+        {
+            for step in parts {
+                steps.begun(&step);
+                begin(step, Some(now.text.clone()), now.stops, group, &leap, &tell);
+            }
+            continue;
+        }
         let reply = (|| {
             if planner.is_none() {
                 planner = Some(planner::make(&lock(&leap.planner).clone())?);
@@ -977,7 +987,13 @@ fn hear(
     tell: &dyn Fn(Value),
 ) -> Result<Option<String>, String> {
     let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
-    let mut level = |l: f32| tell(json!({ "level": l }));
+    let keyed = Cell::new(None::<Instant>);
+    let mut level = |l: f32| {
+        if talking() {
+            keyed.set(Some(Instant::now()));
+        }
+        tell(json!({ "level": l }));
+    };
     if leap.talks() {
         *mic = None;
         if talking() {
@@ -1091,6 +1107,12 @@ fn hear(
             return Ok(None);
         }
         let to_leap = awake || !matches!(voice::converse(&said, false), Heard::Nothing | Heard::Wake(None));
+        // A yes can come from a video or somebody else in the room, so it needs the key. Anybody may say no.
+        let sure = keyed.get().is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+        if leap.questions() && to_leap && !sure && voice::to_yes_no(&said) == Some(true) {
+            tell(json!({ "sure": true }));
+            return Ok(None);
+        }
         if leap.questions() && to_leap && answers(&said) {
             return Ok(None);
         }
@@ -1242,7 +1264,13 @@ impl Ui for Bar {
         let leap = self.0.state::<Leap>();
         *lock(&leap.question) = Some(None);
         lock(&leap.last).shown.push(format!("asked: {}", q.why));
-        let _ = self.0.emit("ask", format!("Leap {}. Yes or no?", q.why));
+        // What a yes is for, but no password on the screen.
+        let mut line: String = q.what.chars().take(200).collect();
+        if q.why.contains("password") {
+            line.clear();
+        }
+        let ask = json!({ "text": format!("Leap {}. Yes or no?", q.why), "line": line });
+        let _ = self.0.emit("ask", ask);
         let until = Instant::now() + PATIENCE;
         while leap.questions() && !stopped() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(30));

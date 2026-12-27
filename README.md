@@ -5,7 +5,7 @@ small glass bar on your screen.
 
 ![Paint with a chessboard that Leap drew, and the Leap bar](docs/images/leap.png)
 
-> Early version, for Windows 10 and 11, and [Linux with X11](#linux). Leap does what you say without asking first: read [Safety](#safety).
+> Early version, for Windows 10 and 11, and [Linux with X11](#linux). Leap does what you ask at once: read [Safety](#safety).
 
 1. Get the [installer](https://leap.plexar.tech/PlexarLeapSetup.exe) and run it. It is not code-signed yet, so Windows
    may ask: More info, then Run anyway.
@@ -154,7 +154,10 @@ sign-in. The CLIs run without tools: they can only write text.
   (choose in Settings). It gets the request, not the screen, and works without asking in a new folder in `Documents\Leap`.
   Windows keeps it from changing files elsewhere, except for its own temporary files; it can read your files and use the
   internet. "Stop" ends it. Without an agent, Leap offers to install Plexar Harness, and does so only when you click Install.
-- What you ask for, the app does at once: "send it" sends. Before it sends, deletes, pays, runs or closes something your own words did not ask for, it waits for your "yes", spoken or clicked. This goes by the names of buttons, so it can miss one that has no name. Stop it with the Stop button or Esc
+- What you ask for, the app does at once: "send it" sends. Before it sends, deletes, pays, runs or closes something your own words did not ask for, it shows you the step and waits
+  for your "yes", spoken or clicked. This goes by the names of buttons, by known keys and by English words, so it can miss
+  something: a button without a name, a file that is dragged, a short web address. With Always
+  listen, a spoken "yes" counts only while you hold right Ctrl; anybody can say no. Stop it with the Stop button or Esc
   twice. The planner is told to send, delete, buy or submit only what you asked for; that is an instruction to a model,
   not a lock. Dangerous shell text is always refused.
 - `leap` in a terminal still asks before those steps and before clicking something with no name.

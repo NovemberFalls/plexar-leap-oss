@@ -126,7 +126,10 @@ pub fn parse(said: &str) -> Option<Quick> {
     loop {
         w = match w {
             ["can" | "could" | "would" | "will", "you", rest @ ..] => rest,
-            ["please" | "now" | "okay" | "ok" | "just", rest @ ..] => rest,
+            [
+                "please" | "now" | "okay" | "ok" | "just" | "and" | "then" | "also",
+                rest @ ..,
+            ] => rest,
             [rest @ .., "for", "me"] => rest,
             [rest @ .., "please" | "now" | "thanks"] => rest,
             _ => break,
@@ -173,6 +176,14 @@ pub fn parse(said: &str) -> Option<Quick> {
                 None => app(rest).map(|a| Quick::App(a, "close")),
             }
         }
+        "put" | "make" if rest.ends_with(" full screen") || rest.ends_with(" fullscreen") => {
+            let what = rest.trim_end_matches(" full screen").trim_end_matches(" fullscreen");
+            let what = what.strip_suffix(" in").unwrap_or(what);
+            if WINDOW.contains(&what) {
+                return Some(Quick::Window("maximize"));
+            }
+            app(what).map(|a| Quick::App(a, "maximize"))
+        }
         "put" | "move" | "snap" => {
             let (what, to) = rest.rsplit_once(" on the ").or_else(|| rest.rsplit_once(" to the "))?;
             let to = [" of the screen", " of my screen", " of the monitor", " of my monitor"]
@@ -187,7 +198,7 @@ pub fn parse(said: &str) -> Option<Quick> {
             }
             app(what).map(|a| Quick::App(a, to))
         }
-        "open" | "launch" => app(rest).map(Quick::Open),
+        "open" | "launch" => app(rest.strip_prefix("up ").unwrap_or(rest)).map(Quick::Open),
         "switch" | "go" => app(rest.strip_prefix("to ")?).map(Quick::Switch),
         _ => None,
     }
@@ -365,6 +376,10 @@ mod tests {
             ("Scroll down", Some(Quick::Scroll(600))),
             ("Next song, please", Some(Quick::Line("media next"))),
             ("Undo that.", Some(Quick::Line("press ctrl+z"))),
+            ("and put it full screen.", Some(Quick::Window("maximize"))),
+            ("Make Chrome full screen", Some(Quick::App("chrome".into(), "maximize"))),
+            ("Open up Word", open("word")),
+            ("Make this video full screen", None),
             // These need somebody who looks.
             ("Open Chrome and go to YouTube", None),
             ("Open the second email", None),

@@ -81,6 +81,33 @@ pub fn single(said: &str) -> bool {
                 .contains(['.', '!', '?', ',', ';']))
 }
 
+/// Commands that each need no model, so splitting them does not either: "Open Chrome and put it on the right."
+pub fn simple(said: &str) -> Option<Vec<String>> {
+    let mut parts = vec![said.to_string()];
+    for end in [". ", "! ", "? ", "; ", " and then ", " then ", " and ", ", "] {
+        parts = (parts.iter().flat_map(|p| p.split(end)))
+            .map(|p| p.trim_matches([' ', ',']).to_string())
+            .collect();
+    }
+    (parts.len() > 1 && parts.iter().all(|p| crate::quick::parse(p).is_some())).then_some(parts)
+}
+
+/// All that is asked is to give windows their place.
+pub fn places(said: &str) -> bool {
+    let words = plain(said);
+    let rest = ["and ", "then ", "now ", "please "]
+        .iter()
+        .fold(words.as_str(), |w, first| w.strip_prefix(first).unwrap_or(w));
+    let verbs = [
+        "put", "move", "snap", "make", "maximize", "minimize", "restore", "center",
+    ];
+    // `plain` has no commas or full stops, which part one request from the next.
+    let one = !said
+        .trim_end_matches(['.', '!', '?', ' '])
+        .contains(['.', '!', '?', ',', ';']);
+    one && single(rest) && verbs.contains(&rest.split(' ').next().unwrap_or(""))
+}
+
 /// `new`, said just after `before`, is still the same request: people pause in the middle of a sentence.
 pub fn goes_on(before: &str, new: &str) -> bool {
     let first = |text: &str| plain(text).split(' ').next().unwrap_or("").to_string();
@@ -254,6 +281,31 @@ mod tests {
                 assert!(text.contains(word));
             }
         }
+    }
+
+    #[test]
+    fn simple_commands_are_split_without_a_model() {
+        let parts = |s: &str| simple(s).unwrap_or_default().join("|");
+        assert_eq!(
+            parts("Open Chrome and put it on the right."),
+            "Open Chrome|put it on the right."
+        );
+        assert_eq!(
+            parts("Minimize all my windows, and then open up Word. Make it full screen."),
+            "Minimize all my windows|open up Word|Make it full screen."
+        );
+        for not in [
+            "Open Chrome.",
+            "Open Chrome and use my work profile.",
+            "Close Word and Excel.",
+            "Open Word and write scroll down.",
+        ] {
+            assert_eq!(simple(not), None, "{not}");
+        }
+        assert!(places("and put the computers on the right"));
+        assert!(!places("click on connect on the right"));
+        assert!(!places("put Chrome on the left and open Gmail"));
+        assert!(!places("Put Chrome on the left. Open Gmail."));
     }
 
     /// Logged: one sentence with two pauses came as three requests, and the last had no place left in it.

@@ -453,6 +453,7 @@ listen("voice", ({ payload: v }) => {
   if (v.answer === "show" || v.answer === "read") reveal();
   if (v.answer === "read" && !$("answer").hidden) speak($("said").textContent.split(/\n\n(?=[A-Z]:\\)/)[0], true);
   if (v.stranger) say("I only follow the voice I know");
+  if (v.sure) say("Click Yes, or hold right Ctrl and say it");
   if (v.idle) idle();
   if (v.update) update();
   if (v.listen) say("Listening");
@@ -481,10 +482,11 @@ listen("coding", ({ payload }) => {
 listen("ask", ({ payload }) => {
   hush();
   card(null);
-  $("asks").textContent = payload;
+  $("asks").textContent = payload.text;
+  $("exact").textContent = payload.line;
   show("question");
   say("Yes or no?");
-  speak(payload);
+  speak(payload.text);
 });
 listen("asked", () => {
   hush();

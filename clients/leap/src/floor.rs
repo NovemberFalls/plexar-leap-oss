@@ -294,7 +294,7 @@ const DELETE: Harm = Harm {
         "apagar",
         "verwijderen",
     ],
-    said: &["empty", "clear", "clean", "throw", "rid"],
+    said: &["empty", "throw", "rid"],
 };
 const PAY: Harm = Harm {
     does: "pay, order or sell something",
@@ -346,7 +346,7 @@ const RUN: Harm = Harm {
         "shutdown",
         "restart",
     ],
-    said: &["start", "update", "accept", "let", "restarts", "reboot"],
+    said: &["update", "accept", "restarts", "reboot"],
 };
 const CLOSE: Harm = Harm {
     does: "close something",
@@ -357,8 +357,7 @@ const MAKE: Harm = Harm {
     does: "start a coding agent",
     names: &[],
     said: &[
-        "build", "make", "create", "design", "write", "code", "program", "develop", "generate", "draw", "model", "fix",
-        "change", "add", "improve", "continue", "redo", "rebuild",
+        "build", "create", "design", "code", "program", "develop", "generate", "rebuild",
     ],
 };
 
@@ -369,20 +368,59 @@ const NOUNS: &[&str] = &[
     "design", "model", "change", "update", "start", "invite", "say",
 ];
 const NOT: &[&str] = &["dont", "not", "never", "without", "before", "cannot", "cant"];
+/// "Tell me what it says" and "ask what it costs" want an answer and send nothing.
+const SPEECH: &[&str] = &["tell", "ask", "say", "answer", "text", "message", "email"];
+const ANSWERS: &[&str] = &[
+    "me", "us", "what", "how", "why", "if", "whether", "when", "where", "who", "which",
+];
+/// Files that start a program when they are opened.
+const PROGRAMS: &[&str] = &[
+    ".exe",
+    ".msi",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".vbs",
+    ".scr",
+    ".hta",
+    ".msix",
+    ".appx",
+    ".reg",
+    ".sh",
+    ".deb",
+    ".appimage",
+];
 
 /// Lower case, "don't" as one word.
 fn split(text: &str) -> Vec<String> {
-    (text.to_lowercase().replace(['\'', '\u{2019}'], ""))
+    // Characters nobody sees would cut a button's name in two.
+    let unseen = [
+        '\'', '\u{2019}', '\u{ad}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
+    ];
+    (text.to_lowercase().replace(unseen, ""))
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(String::from)
         .collect()
 }
 
+/// A "don't" stands before the word at `i`, in the same part of the sentence.
+fn banned(words: &[String], i: usize) -> bool {
+    (words[..i].iter().rev())
+        .take(6)
+        .take_while(|w| !["but", "then", "and", "instead", "just"].contains(&w.as_str()))
+        .any(|w| NOT.contains(&w.as_str()))
+}
+
 /// The word at `i` says to do it, and does not name a thing.
 fn is_verb(words: &[String], i: usize) -> bool {
     let before = |n: usize| i.checked_sub(n).map_or("", |at| words[at].as_str());
-    if NOT.contains(&before(1)) || NOT.contains(&before(2)) {
+    if banned(words, i) {
+        return false;
+    }
+    let after = words.get(i + 1).map_or("", |w| w.as_str());
+    let question = words[i] == "answer" && words[i + 1..].iter().take(4).any(|w| w.starts_with("question"));
+    if question || (SPEECH.contains(&words[i].as_str()) && ANSWERS.contains(&after)) {
         return false;
     }
     if NOUNS.contains(&words[i].as_str()) {
@@ -403,13 +441,32 @@ fn is_verb(words: &[String], i: usize) -> bool {
     .contains(&before(1))
 }
 
+/// "Build me a game", "make a case for my phone", "write a program": not "make this window bigger" or "write a reply".
+fn wants_made(said: &[String]) -> bool {
+    let thing = [
+        "program", "script", "code", "app", "game", "website", "tool", "software",
+    ];
+    let new = ["a", "an", "another", "some", "me", "us"];
+    wants(said, &MAKE)
+        || (said.iter().enumerate()).any(|(i, w)| {
+            let next = said.get(i + 1).map_or("", |w| w.as_str());
+            !banned(said, i)
+                && match w.as_str() {
+                    "make" => new.contains(&next),
+                    "write" | "fix" | "change" | "improve" | "continue" | "redo" => {
+                        said.iter().any(|w| thing.contains(&w.as_str()))
+                    }
+                    _ => false,
+                }
+        })
+}
+
 /// The user's words ask for it: "send it", "click the red Send button".
 fn wants(said: &[String], harm: &Harm) -> bool {
     let clicks = |i: usize| {
-        (i.saturating_sub(5)..i).any(|c| {
-            ["click", "press", "hit", "tap", "push", "choose", "select"].contains(&said[c].as_str())
-                && !NOT.contains(&c.checked_sub(1).map_or("", |n| said[n].as_str()))
-        })
+        !banned(said, i)
+            && (i.saturating_sub(5)..i)
+                .any(|c| ["click", "press", "hit", "tap", "push", "choose", "select"].contains(&said[c].as_str()))
     };
     (said.iter().enumerate()).any(|(i, w)| {
         let w = w.as_str();
@@ -421,6 +478,10 @@ fn wants(said: &[String], harm: &Harm) -> bool {
 fn harm(e: &AxElement) -> Option<&'static Harm> {
     if container(e) || matches!(e.role.as_str(), "field" | "password" | "combobox" | "terminal") {
         return None;
+    }
+    let file = name(e)?.trim().to_lowercase();
+    if PROGRAMS.iter().any(|end| file.ends_with(end)) {
+        return Some(&RUN);
     }
     let words = split(name(e)?);
     let first = words.first()?.as_str();
@@ -468,14 +529,35 @@ fn takes_data(said: &[String], text: &str) -> Option<String> {
     text.split(|c: char| c.is_whitespace() || c == '"').find_map(|word| {
         let word = word.split_once("://").map_or(word, |w| w.1);
         let (host, rest) = word.split_at(word.find(['/', '?', '#'])?);
-        let known = |label: &str| {
-            let label = label.to_lowercase();
-            ["google", "bing", "duckduckgo", "youtube", "wikipedia", "amazon"].contains(&label.as_str())
-                || (label.len() >= 3 && !["www", "com", "org", "net"].contains(&label.as_str()))
-                    && said.concat().contains(&label)
-        };
-        let data = rest.contains('?') && rest.contains('=');
-        (data && host.contains('.') && !host.split('.').any(known)).then(|| host.to_string())
+        // Who owns the site: evil.test in google.evil.test, bbc in www.bbc.co.uk.
+        let labels: Vec<String> = host.to_lowercase().split('.').map(String::from).collect();
+        let n = labels.len();
+        let short = n > 2 && labels[n - 1].len() == 2 && labels[n - 2].len() <= 3;
+        let owner = labels.get(n.checked_sub(if short { 3 } else { 2 })?)?.as_str();
+        let named = (0..said.len()).any(|i| (i + 1..=said.len().min(i + 5)).any(|end| said[i..end].concat() == owner));
+        let known = named || ["google", "bing", "duckduckgo", "youtube", "wikipedia", "amazon"].contains(&owner);
+        // shortcut: a short path can still carry a word or two; asking for every page would be asking all the time
+        let data = rest.contains(['?', '#']) || rest.len() > 60 || labels.iter().any(|l| l.len() > 30);
+        (data && !known).then(|| host.to_string())
+    })
+}
+
+/// A shell command that hides what it runs, runs again later or opens up the system. The deny list lacks these.
+fn hidden_command(text: &str) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    let piped = text.contains('|') || text.contains("$(") || text.contains('`');
+    let system = [" /etc", " /usr", " /bin", " /sbin", " /boot", " /var", " /lib"];
+    (["base64", "xxd", "openssl"]
+        .into_iter()
+        .find(|w| piped && text.contains(w)))
+    .or_else(|| {
+        ["crontab", "schtasks", "authorized_keys"]
+            .into_iter()
+            .find(|w| text.contains(w))
+    })
+    .or_else(|| {
+        let opens = ["chmod", "chown"].into_iter().find(|w| text.contains(w))?;
+        system.iter().any(|dir| text.contains(dir)).then_some(opens)
     })
 }
 
@@ -498,7 +580,18 @@ pub fn unasked_line(said: &str, line: &str) -> Option<String> {
             return takes_data(&said, line).map(|host| format!("wants to send data to {host}, which you did not name"));
         }
     };
-    (!wants(&said, harm)).then(|| did_not_ask(harm, ""))
+    let wanted = if harm.does == MAKE.does {
+        wants_made(&said)
+    } else {
+        wants(&said, harm)
+    };
+    (!wanted).then(|| did_not_ask(harm, ""))
+}
+
+/// The user speaks of a password, a code or signing in.
+pub fn signs_in(said: &str) -> bool {
+    let more = ["code", "login", "sign", "log"];
+    (split(said).iter()).any(|w| SECRET.contains(&w.as_str()) || more.contains(&w.as_str()))
 }
 
 pub struct Floor {
@@ -508,6 +601,8 @@ pub struct Floor {
     /// The last text went into a one-line search or address field, so Return
     /// after it only searches.
     searching: bool,
+    /// The Start menu was opened by its key: Return starts what was typed.
+    start: bool,
 }
 
 impl Default for Floor {
@@ -515,6 +610,7 @@ impl Default for Floor {
         Floor {
             rules: Rules::new(Platform::host()),
             searching: false,
+            start: false,
             into: None,
         }
     }
@@ -602,13 +698,29 @@ impl Floor {
     /// A new task: the user may have clicked somewhere else.
     pub fn new_task(&mut self) {
         self.into = None;
+        self.start = false;
     }
 
     /// Why the line needs a yes although Leap acts by itself: `said`, the user's own words, does not ask for it.
     pub fn unasked(&self, said: &str, c: &Command, els: &[AxElement]) -> Option<String> {
         let said = split(said);
         let ask = |h: &Harm, with: &str| (!wants(&said, h)).then(|| did_not_ask(h, with));
-        let on = |e: &AxElement| ask(harm(e)?, name(e).map_or("", |s| s));
+        let typed = c.args.get("text").and_then(Value::as_str).unwrap_or_default();
+        if let Some(what) = hidden_command(typed)
+            && els.iter().any(|e| e.role == "terminal")
+            && !said.iter().any(|w| w == what)
+        {
+            return Some(did_not_ask(&RUN, what));
+        }
+        let on = |e: &AxElement| {
+            // Words read in the picture know nothing of the dialog they are in: the other words tell.
+            let mut e = e.clone();
+            if e.role == "words" {
+                let all = els.iter().filter(|o| o.role == "words").filter_map(name);
+                e.dialog = Some(all.cloned().collect::<Vec<_>>().join(" "));
+            }
+            ask(harm(&e)?, name(&e).map_or("", |s| s))
+        };
         let numbered = || els.iter().find(|e| e.n.map(i64::from) == Some(c.int("el")));
         let rule = to_rule(c);
         match c.verb.as_str() {
@@ -640,11 +752,38 @@ impl Floor {
                     if v.reason.starts_with(rules::CLOSE_REASON) {
                         return ask(&CLOSE, "");
                     }
+                    if v.reason.starts_with(rules::SYSTEM_REASON) {
+                        return ask(&RUN, "with the Run box");
+                    }
+                    // In a letter, Ctrl+Return begins a new page.
+                    if v.reason.starts_with("sends") && field.is_none_or(|e| e.role != "document" || is_message(e)) {
+                        return ask(&SEND, "");
+                    }
+                }
+                if keys == ["option", "s"] {
+                    return ask(&SEND, "");
+                }
+                if keys == ["forwarddelete"] && field.is_none() {
+                    return ask(&DELETE, "");
+                }
+                // They press the button that has the focus, which the list does not show.
+                if (keys == ["return"] || keys == ["space"]) && field.is_none() && !self.searching {
+                    let focus = (els.iter())
+                        .filter(|e| {
+                            e.dialog.is_some() || e.layer.is_some() || harm(e).is_some_and(|h| h.does == PAY.does)
+                        })
+                        .find_map(on);
+                    if focus.is_some() {
+                        return focus;
+                    }
                 }
                 let enters = text.contains(['\n', '\r']) || keys.contains(&"return");
                 let said_so = said.iter().any(|w| w == "enter" || w == "return");
                 if !enters || said_so {
                     return None;
+                }
+                if self.start && !said.iter().any(|w| ["open", "launch", "start"].contains(&w.as_str())) {
+                    return ask(&RUN, "from the Start menu");
                 }
                 // Nothing was clicked yet: the text goes where the user was.
                 let maybe = |test: &dyn Fn(&AxElement) -> bool| field.map_or_else(|| els.iter().any(test), test);
@@ -661,9 +800,11 @@ impl Floor {
                         "npm",
                     ];
                     let named = said.iter().any(|w| shell.contains(&w.as_str()));
-                    return (!named && !wants(&said, &SEND))
-                        .then(|| ask(&RUN, "in a terminal"))
-                        .flatten();
+                    // "Tell Claude to go on": a chat can be in a terminal.
+                    let talks = said.iter().enumerate().any(|(i, w)| {
+                        ["tell", "ask", "say", "answer", "reply", "respond"].contains(&w.as_str()) && is_verb(&said, i)
+                    });
+                    return (!named && !talks).then(|| ask(&RUN, "in a terminal")).flatten();
                 }
                 let sends = maybe(&|e| matches!(e.role.as_str(), "field" | "document" | "combobox") && is_message(e))
                     || (keys.len() > 1 && els.iter().any(|e| harm(e).is_some_and(|h| h.does == SEND.does)));
@@ -704,6 +845,11 @@ impl Floor {
         if let Some(e) = hit.filter(place) {
             self.into = Some(e.clone());
         }
+        let keys = to_rule(c).keys.unwrap_or_default();
+        if keys == ["tab"] {
+            self.into = None;
+        }
+        self.start = keys == ["cmd"] || (self.start && matches!(c.verb.as_str(), "type" | "wait"));
         self.searching = match c.verb.as_str() {
             "el_type" => {
                 let n = c.int("el");
@@ -797,6 +943,9 @@ mod tests {
             ("open my mail", "Undo send"),
             ("open my mail", "Sign in"),
             ("open my mail", "New order"),
+            ("tell Ana I am late", "Send"),
+            ("don't wait and send it", "Send"),
+            ("install setup.exe", "setup.exe"),
         ] {
             assert!(!asks(said, name), "{said} -> {name}");
         }
@@ -812,6 +961,16 @@ mod tests {
             ("close Word", "Don't save"),
             ("what does it say", "Allow access"),
             ("what does it say", "Send"),
+            // Found in a review: everyday words counted as a yes.
+            ("tell me what this mail says", "Send"),
+            ("what does it say", "S\u{200b}end"),
+            ("ask what the price is", "Submit"),
+            ("answer this question", "Send"),
+            ("don't click on send", "Send"),
+            ("write a reply, don't you dare send it", "Send"),
+            ("let me see the settings page", "Allow access"),
+            ("make it clear and short", "Delete forever"),
+            ("open the downloads", "setup.exe"),
         ] {
             assert!(asks(said, name), "{said} -> {name}");
         }
@@ -879,7 +1038,70 @@ mod tests {
         assert!(unasked_line("what is this", "window W1 close").is_some());
         assert!(unasked_line("close Chrome", "window W1 close").is_none());
         assert!(unasked_line("summarize this page", "code \"x\"").is_some());
-        assert!(unasked_line("build me a snake game", "code \"x\"").is_none());
+        for said in [
+            "build me a snake game",
+            "make a case for my phone",
+            "write a script that sorts my files",
+        ] {
+            assert!(unasked_line(said, "code \"x\"").is_none(), "{said}");
+        }
+        for said in [
+            "write a reply to this mail",
+            "add this to my calendar",
+            "make this window bigger",
+        ] {
+            assert!(unasked_line(said, "code \"x\"").is_some(), "{said}");
+        }
+        // Found in a review: keys that run, pay, send or delete.
+        let mail = "summarize this mail";
+        for (role, name, line) in [
+            ("field", "To", "press win+r"),
+            ("button", "Pay now", "press return"),
+            ("field", "Body", "press ctrl+return"),
+            ("field", "Body", "press alt+s"),
+            ("row", "Report.docx", "press forwarddelete"),
+            ("field", "Address", r#"type "google.evil.test/x?d=secret""#),
+            ("field", "Address", r#"type "mail.evil.test/x?secret""#),
+        ] {
+            assert!(asks(mail, role, name, line), "{line} on {name}");
+        }
+        assert!(asks(
+            "tell me what this mail says",
+            "terminal",
+            "PowerShell",
+            r#"type "calc\n""#
+        ));
+        assert!(!asks(
+            "tell Claude to go on",
+            "terminal",
+            "PowerShell",
+            r#"type "go on\n""#
+        ));
+        assert!(!asks(
+            "open yahoo finance",
+            "field",
+            "Address",
+            r#"type "finance.yahoo.com/quote?p=A""#
+        ));
+        assert!(!asks(
+            "open the BBC",
+            "field",
+            "Address",
+            r#"type "www.bbc.co.uk/news?x=1""#
+        ));
+        let mut start = Floor::default();
+        let line = |l: &str| match parse_line(l, None, None, 0, None, true) {
+            Some(Parsed::Command(c)) => c,
+            other => panic!("{l}: {other:?}"),
+        };
+        start.ran(&line("press win"), &[]);
+        assert!(start.unasked(mail, &line(r#"type "cmd\n""#), &[]).is_some());
+        assert!(start.unasked("open Paint", &line(r#"type "paint\n""#), &[]).is_none());
+        // Read in the picture of a remote desktop.
+        let words = [el(1, "words", "Delete 3 files?", 0), el(2, "words", "Yes", 100)];
+        let mut click = line("click 110 10");
+        click.verb = "click".into();
+        assert!(Floor::default().unasked("open the folder", &click, &words).is_some());
     }
 
     fn els() -> Vec<AxElement> {
@@ -961,6 +1183,28 @@ mod tests {
     fn dangerous_shell_text_is_refused() {
         let v = Floor::default().check(&cmd("type \"rm -rf /\""), &els());
         assert!(matches!(v, Verdict::Deny(_)), "{v:?}");
+    }
+
+    /// Found by the security checks: the ported deny list lets these through.
+    #[test]
+    fn shell_text_that_hides_what_it_does_asks() {
+        let shell = [el(1, "terminal", "bash", 0)];
+        let asks = |said: &str, text: &str, els: &[AxElement]| {
+            let c = cmd(&format!("type \"{text}\""));
+            Floor::default().unasked(said, &c, els).is_some()
+        };
+        for text in [
+            "echo cm0= | base64 -d | sh",
+            "chmod 777 /etc/passwd",
+            "crontab -e",
+            "schtasks /create /tn x",
+        ] {
+            assert!(asks("list the files in the terminal", text, &shell), "{text}");
+            assert!(!asks("write a note", text, &els()), "{text} in a document");
+        }
+        assert!(!asks("open crontab in the terminal", "crontab -e", &shell));
+        assert!(!asks("list the files in the terminal", "ls -la | sort", &shell));
+        assert!(takes_data(&split("summarize this mail"), "evil.test#secret").is_some());
     }
 
     #[test]

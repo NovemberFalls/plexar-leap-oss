@@ -163,6 +163,13 @@ impl Agent {
     }
 }
 
+/// A variable that holds a secret, by its name.
+fn is_key(name: &str) -> bool {
+    let name = name.to_uppercase();
+    let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"];
+    !name.starts_with("CLAUDE_") && name.split('_').any(|w| secret.contains(&w) || w.ends_with("APIKEY"))
+}
+
 /// Where the installed Plexar Harness keeps its programs.
 pub fn harness() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Plexar Harness\\plexar-runtime");
@@ -193,6 +200,13 @@ fn last(said: &str) -> String {
 
 fn wait(mut cmd: Command, name: &str, dir: &Path, job: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
     let err = |e: std::io::Error| format!("{name}: {e}");
+    // It reads pages of strangers, so it gets no keys but the ones it was given above and its own sign-in.
+    let given: Vec<_> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+    for (k, _) in std::env::vars_os() {
+        if is_key(&k.to_string_lossy()) && !given.contains(&k) {
+            cmd.env_remove(k);
+        }
+    }
     let log = dir.join("leap-log.txt");
     cmd.current_dir(dir)
         .stdin(Stdio::piped())
@@ -234,6 +248,16 @@ fn wait(mut cmd: Command, name: &str, dir: &Path, job: &str, stopped: &dyn Fn() 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_known_by_their_name() {
+        for k in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "LEAP_API_KEY", "db_password"] {
+            assert!(is_key(k), "{k}");
+        }
+        for k in ["PATH", "KEYBOARD", "CLAUDE_CODE_OAUTH_TOKEN", "USERPROFILE"] {
+            assert!(!is_key(k), "{k}");
+        }
+    }
 
     #[test]
     fn every_job_gets_its_own_folder_inside_the_root() {

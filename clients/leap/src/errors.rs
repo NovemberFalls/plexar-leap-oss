@@ -23,6 +23,9 @@ pub struct Record {
     /// The last screenshot the planner got.
     #[serde(skip)]
     pub picture: Vec<u8>,
+    /// When its last turn ended.
+    #[serde(skip)]
+    pub at: Option<Instant>,
 }
 
 #[derive(Serialize)]
@@ -30,6 +33,8 @@ pub struct Turn {
     pub asked: String,
     pub reply: String,
     pub ms: u128,
+    /// From the end of the turn before: carrying it out, and looking at the screen.
+    pub before_ms: Option<u128>,
 }
 
 pub type Last = Arc<Mutex<Record>>;
@@ -49,6 +54,12 @@ pub fn save(dir: &Path, id: &str, remark: &str, last: &Record) -> Result<(), Str
     let err = |e: std::io::Error| format!("could not save the error: {e}");
     let v = serde_json::json!({ "remark": remark, "version": env!("CARGO_PKG_VERSION"), "request": last });
     std::fs::create_dir_all(dir).map_err(err)?;
+    // It holds pictures of the screen: for this user only. On Windows the profile folder is that already.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
+    }
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(format!("{id}.json")), text).map_err(err)?;
     if !last.picture.is_empty() {
@@ -94,10 +105,13 @@ impl Planner for Noted<'_> {
         });
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.picture = jpeg.to_vec();
+        let before_ms = last.at.map(|at| begun.duration_since(at).as_millis());
+        last.at = Some(Instant::now());
         last.turns.push(Turn {
             asked: text.into(),
             reply,
             ms: begun.elapsed().as_millis(),
+            before_ms,
         });
         done
     }

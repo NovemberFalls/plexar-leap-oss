@@ -139,9 +139,12 @@ assert.equal(b.el("update").disabled, false, "and it can be asked for again");
 
 b = await bar("aloud");
 await b.send("begin", "x");
-await b.send("ask", "Leap wants to send something. Yes or no?");
+await b.send("ask", { text: "Leap wants to send something. Yes or no?", line: "press #3" });
+assert.equal(b.el("exact").textContent, "press #3", "with what a yes is for");
 assert.equal(b.el("question").hidden, false, "a question shows");
 assert.match(b.spoken.at(-1), /Yes or no/);
+await b.send("voice", { sure: true });
+assert.equal(b.told("reply"), undefined, "a yes from the room is no answer");
 b.el("yea").onclick();
 await tick();
 assert.deepEqual({ ...b.told("reply") }, { yes: true });

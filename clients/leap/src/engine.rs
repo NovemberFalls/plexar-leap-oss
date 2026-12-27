@@ -26,6 +26,7 @@ use crate::lines::{commands, pieces};
 use crate::notes;
 use crate::planner::{self, Planner};
 use crate::play::{self, Order, Reply};
+use crate::steps;
 
 /// Only for a planner that is `limited`.
 const MAX_TURNS: u32 = 25;
@@ -43,7 +44,7 @@ const SETTLE: Duration = Duration::from_millis(700);
 /// Text of this many characters is pasted where that is safe.
 const PASTE: usize = 150;
 /// How long an app may take to show anything after a click, before the planner is told that nothing changed.
-const REACT: Duration = Duration::from_millis(900);
+const REACT: Duration = Duration::from_millis(400);
 const LINE_WAIT: Duration = Duration::from_secs(40);
 
 /// Flags shared with the client loop.
@@ -168,6 +169,13 @@ pub struct Engine<U: Ui> {
     seen: String,
     /// Mail domains the planner was already asked about in this task.
     doubted: Vec<String>,
+}
+
+/// This note says that a window got its place, and a window line says itself whether it worked.
+fn placed(note: &str) -> bool {
+    let line = note.strip_prefix("Ran: window ").and_then(|l| l.split(" (").next());
+    line.and_then(|l| l.split(' ').nth(1))
+        .is_some_and(|what| !["front", "close"].contains(&what))
 }
 
 impl<U: Ui> Engine<U> {
@@ -516,6 +524,13 @@ impl<U: Ui> Engine<U> {
             }
             let bad = |n: &String| ["Failed: ", "Not run: ", "Refused"].iter().any(|b| n.starts_with(b));
             if planner.finished() && log.ran > 0 && !log.skip && !log.notes.iter().any(bad) {
+                return Ok("done: OK".into());
+            }
+            // Asking the model whether it is done costs as much as the work did.
+            if steps::places(asked.trim_matches('"'))
+                && log.ran == log.notes.len()
+                && log.notes.iter().all(|n| placed(n))
+            {
                 return Ok("done: OK".into());
             }
             self.acted |= log.ran > 0;
@@ -1300,7 +1315,9 @@ impl<U: Ui> Engine<U> {
         // The client could not rule out a password field, as in a window that
         // does not show its controls. It wants a yes on this very line.
         if !confirmed && matches!(&result, Err(e) if e == SECURE_FIELD) {
-            if !self.allowed(&c.raw, "may type into a password field", false, true, log)? {
+            // Where no password field is listed, the client only could not look, as in a remote desktop.
+            let asked = !self.look.elements.iter().any(|e| e.role == "password") || floor::signs_in(&self.said);
+            if !self.allowed(&c.raw, "may type into a password field", false, asked, log)? {
                 return Ok(());
             }
             let Some(again) = self.post(c, true, log)? else {
