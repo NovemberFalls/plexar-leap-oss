@@ -434,6 +434,7 @@ listen("voice", ({ payload: v }) => {
     drop();
     card(null);
     invoke("close_panel").catch(fail);
+    if (!busy) idle();
   }
   if (v.answer === "quiet") hush();
   if (v.answer === "show" || v.answer === "read") reveal();

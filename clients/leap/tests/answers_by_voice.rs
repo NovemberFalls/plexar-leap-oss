@@ -26,8 +26,8 @@ fn what_is_said_to_a_shown_answer_is_for_the_answer() {
         ("Show me", "show"),
         ("Show the answer, please.", "show"),
     ] {
-        assert_eq!(to_answer(said, true), Some(want), "{said}");
-        assert_eq!(to_answer(said, false), None, "nothing is shown: {said}");
+        assert_eq!(to_answer(said, true, false), Some(want), "{said}");
+        assert_eq!(to_answer(said, false, false), None, "nothing is shown: {said}");
     }
 }
 
@@ -45,6 +45,28 @@ fn a_request_stays_a_request() {
         "Quiet the music",
         "",
     ] {
-        assert_eq!(to_answer(said, true), None, "{said}");
+        assert_eq!(to_answer(said, true, false), None, "{said}");
+    }
+}
+
+/// Logged: "close messages" after Leap had asked something was taken for an app.
+#[test]
+fn a_question_of_leap_is_closed_as_a_message() {
+    for said in [
+        "close Messages",
+        "Close message.",
+        "Dismiss the message, please",
+        "close your question",
+    ] {
+        assert_eq!(to_answer(said, false, true), Some("close"), "{said}");
+        assert_eq!(to_answer(said, false, false), None, "nothing was asked: {said}");
+    }
+    for said in [
+        "close it",
+        "close Chrome",
+        "close the message from Ann",
+        "open the message",
+    ] {
+        assert_eq!(to_answer(said, false, true), None, "{said}");
     }
 }

@@ -149,6 +149,8 @@ pub struct Engine<U: Ui> {
     taken_over: bool,
     /// What `read` gave in this task.
     seen: String,
+    /// Mail domains the planner was already asked about in this task.
+    doubted: Vec<String>,
 }
 
 impl<U: Ui> Engine<U> {
@@ -181,6 +183,7 @@ impl<U: Ui> Engine<U> {
             result: None,
             taken_over: false,
             seen: String::new(),
+            doubted: Vec::new(),
         }
     }
 
@@ -403,6 +406,7 @@ impl<U: Ui> Engine<U> {
         self.acted = false;
         self.taken_over = false;
         self.seen.clear();
+        self.doubted.clear();
         let mut notes: Vec<String> = Vec::new();
         if let Err(e) = self.refocus() {
             // The step may need another window anyway, or none.
@@ -434,6 +438,17 @@ impl<U: Ui> Engine<U> {
             text.push_str(&format!("You are the planner {}.\n", planner.name()));
             if planner.grid() {
                 text.push_str("Write X and Y on a 0-1000 grid.\n");
+            }
+            // Later it is only where Leap itself left it.
+            if turn == 1
+                && let Some((x, y)) = self.desktop.as_ref().and_then(|d| d.pointer(self.look.view))
+            {
+                let [w, h] = if planner.grid() {
+                    [1000.0; 2]
+                } else {
+                    self.look.size.map(f64::from)
+                };
+                text.push_str(&format!("The user's mouse pointer is at {:.0},{:.0}.\n", x * w, y * h));
             }
             let (mut windows, front) = self.windows_text(planner.grid());
             if let Some(title) = self.ui.chart() {
@@ -574,6 +589,19 @@ impl<U: Ui> Engine<U> {
         if self.desktop.is_some() && ["open ", "window ", "media "].iter().any(|v| t.starts_with(v)) {
             return self.desktop_line(t, size, log);
         }
+        if t.starts_with("type ")
+            && !self.over(log)
+            && let Some((typed, there)) = self.misheard(t)
+        {
+            log.notes.push(format!(
+                "Not run: {} (heard as {typed}, but {there} is on the screen and sounds the same: write it again with \
+                 {there}, or with {typed} if the user spelled that out)",
+                shown(t)
+            ));
+            self.doubted.push(typed);
+            log.skip = true;
+            return Ok(());
+        }
         if t == "read" {
             self.read(log);
             return Ok(());
@@ -616,6 +644,28 @@ impl<U: Ui> Engine<U> {
             }
         }
         Ok(())
+    }
+
+    /// A mail domain in a line that is not on the screen while one spelled almost like it is: (the line's, the screen's).
+    fn misheard(&self, line: &str) -> Option<(String, String)> {
+        let screen: Vec<String> = (self.look.elements.iter())
+            .flat_map(|e| [Some(name(e)), e.value.as_deref()].into_iter().flatten())
+            .flat_map(domains)
+            .collect();
+        let typed = line.replace("%40", "@");
+        typed.split('@').skip(1).find_map(|after| {
+            let typed = domains(after)
+                .next()
+                .filter(|d| after.to_lowercase().starts_with(d.as_str()))?;
+            if screen.contains(&typed) || self.doubted.contains(&typed) || MAIL.contains(&typed.as_str()) {
+                return None;
+            }
+            let near = (screen.iter())
+                .map(|d| (distance(&typed, d), d))
+                .min_by_key(|n| n.0)
+                .filter(|n| n.0 <= 2)?;
+            Some((typed, near.1.clone()))
+        })
     }
 
     /// The client loop plays; here the rules are checked first, and the planner is told how it went.
@@ -1287,6 +1337,42 @@ fn pixels(_: &[u8]) -> Option<(usize, Vec<u8>)> {
 }
 
 /// The points of a stroke.
+/// Everybody's mail: said and heard right, however much another name looks like it.
+const MAIL: &[&str] = &[
+    "gmail.com",
+    "ymail.com",
+    "mail.com",
+    "hotmail.com",
+    "outlook.com",
+    "yahoo.com",
+    "icloud.com",
+    "aol.com",
+];
+
+/// What looks like a domain in a text, such as "example.com".
+fn domains(text: &str) -> impl Iterator<Item = String> {
+    (text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '.'))
+        .map(|w| w.trim_matches(['.', '-']).to_lowercase())
+        .filter(|w| {
+            w.rsplit_once('.')
+                .is_some_and(|(a, b)| a.len() >= 5 && b.len() >= 2 && b.chars().all(char::is_alphabetic))
+        })
+}
+
+/// How many letters to add, drop or change to get from one word to the other.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let new = (before + usize::from(x != *y)).min(row[j] + 1).min(row[j + 1] + 1);
+            before = std::mem::replace(&mut row[j + 1], new);
+        }
+    }
+    row[b.len()]
+}
+
 fn points(c: &Command) -> impl Iterator<Item = (f64, f64)> {
     let all = c.args.get("pts").and_then(Value::as_array);
     all.into_iter()

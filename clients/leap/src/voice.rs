@@ -233,14 +233,21 @@ pub fn is_thanks(said: &str) -> bool {
 }
 
 /// "Close it", "read it aloud": said to an answer that is shown or offered, not to the computer.
-pub fn to_answer(said: &str, shown: bool) -> Option<&'static str> {
+pub fn to_answer(said: &str, shown: bool, asked: bool) -> Option<&'static str> {
     let said = called(said).1.to_lowercase();
     let words: Vec<_> = (said.split(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.is_empty() && !matches!(*w, "please" | "now" | "ok" | "okay"))
         .collect();
+    // Leap's own question is only a line in the bar, but people call it a message and close it.
+    if let ["close" | "dismiss" | "hide", rest @ ..] = &words[..]
+        && let [thing] | ["the" | "this" | "that" | "your", thing] = rest
+        && matches!(*thing, "message" | "messages" | "question" | "notification" | "popup")
+    {
+        return (shown || asked).then_some("close");
+    }
     let what = match words.join(" ").as_str() {
-        "close" | "close it" | "close that" | "close this" | "close the answer" | "close the message"
-        | "close the text" | "dismiss" | "hide it" | "never mind" => "close",
+        "close" | "close it" | "close that" | "close this" | "close the answer" | "close the text" | "dismiss"
+        | "hide it" | "never mind" => "close",
         "quiet" | "be quiet" | "stop talking" | "stop reading" | "silence" => "quiet",
         "read it" | "read it aloud" | "read it to me" | "read the answer" => "read",
         "show it" | "show me" | "show the answer" => "show",
@@ -264,7 +271,8 @@ fn unfinished(said: &str) -> bool {
     let last = said.trim_end_matches(|c: char| !c.is_alphanumeric()).rsplit(' ').next();
     let last = last.unwrap_or("").to_lowercase();
     [
-        "and", "then", "the", "a", "to", "with", "or", "but", "also", "so", "in", "called",
+        "and", "then", "the", "a", "to", "with", "or", "but", "also", "so", "in", "called", "is", "of", "for", "from",
+        "about", "my", "i", "an",
     ]
     .contains(&last.as_str())
 }

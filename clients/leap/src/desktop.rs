@@ -55,12 +55,23 @@ pub trait Desktop: Send {
     /// Glide the pointer to a point (fractions of the screenshot), so the user
     /// sees where Leap is about to act.
     fn point(&mut self, view: View, x: f64, y: f64);
+    /// Where the mouse pointer is (fractions of the screenshot). None: on another display, or unknown.
+    fn pointer(&self, _: View) -> Option<(f64, f64)> {
+        None
+    }
     /// The window in front. None while that is nothing, or Leap itself.
     fn front(&self) -> Option<isize>;
     /// Remember the window in front, before a question takes the focus.
     fn remember_front(&mut self);
     /// Give the focus back to the app being worked in.
     fn refocus(&mut self) -> Result<(), String>;
+}
+
+/// A point of the desktop as fractions of `area` (left, top, width, height). None: outside it.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub(crate) fn within([left, top, w, h]: [f64; 4], x: i32, y: i32) -> Option<(f64, f64)> {
+    let (x, y) = ((f64::from(x) - left) / w, (f64::from(y) - top) / h);
+    ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)).then_some((x, y))
 }
 
 /// `open "name"`: the name.
@@ -706,6 +717,14 @@ mod win {
                 )]);
                 std::thread::sleep(Duration::from_millis(12));
             }
+        }
+
+        fn pointer(&self, view: View) -> Option<(f64, f64)> {
+            let area = shown(view)?;
+            let mut at = POINT::default();
+            // SAFETY: a plain query into our own variable.
+            unsafe { GetCursorPos(&mut at) }.ok()?;
+            super::within(area, at.x, at.y)
         }
 
         fn front(&self) -> Option<isize> {

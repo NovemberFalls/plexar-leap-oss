@@ -464,6 +464,11 @@ impl Desktop for LinuxDesktop {
         }
     }
 
+    fn pointer(&self, view: View) -> Option<(f64, f64)> {
+        let (x, y) = self.x.pointer().ok()?;
+        crate::desktop::within(self.shown(view)?, x.into(), y.into())
+    }
+
     fn front(&self) -> Option<isize> {
         front(&self.x).map(|(w, _)| w as isize)
     }

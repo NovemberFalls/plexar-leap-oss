@@ -267,6 +267,9 @@ impl Desktop for Desk {
     fn point(&mut self, _: View, x: f64, _: f64) {
         self.0.lock().unwrap().push(format!("point {x:.2}"));
     }
+    fn pointer(&self, _: View) -> Option<(f64, f64)> {
+        Some((0.5, 0.25))
+    }
     /// After "switch", another window is in front at the second look only.
     fn front(&self) -> Option<isize> {
         let mut did = self.0.lock().unwrap();
@@ -545,6 +548,38 @@ fn a_drawing_goes_out_as_held_strokes() {
     assert!(did.contains(&"point 0.08".to_string()), "{did:?}");
     let (r, _) = desk(&["stroke 100 100 1270 100\n", "done \"ok\"\n"], Answer::Yes);
     assert!(r.prompts[1].contains("Leap's own window"));
+}
+
+/// Logged: a mail went to a domain that was misheard by one letter, with the right one on the screen.
+#[test]
+fn a_mail_address_that_sounds_like_one_on_the_screen_is_questioned_once() {
+    let run = |tree: &str, turns: &[&'static str]| {
+        let tree = vec![node("field", tree, 200)];
+        run_with(Mode::Drive, turns, Answer::Yes, None, tree)
+    };
+    let mail = "type \"https://mail.example/?to=ann@smith-it.com&su=x\"\n";
+    let r = run("Welcome to smyth-it.com", &[mail, mail, "done \"ok\"\n"]);
+    assert!(
+        r.prompts[1].contains("Not run: ") && r.prompts[1].contains("smyth-it.com is on the screen"),
+        "{}",
+        r.prompts[1]
+    );
+    assert!(r.prompts[2].contains("Ran: type"), "{}", r.prompts[2]);
+    for there in ["smith-it.com and smyth-it.com", "another-shop.com", "nothing"] {
+        let r = run(there, &[mail, "done \"ok\"\n"]);
+        assert!(r.prompts[1].contains("Ran: type"), "{there}: {}", r.prompts[1]);
+    }
+}
+
+#[test]
+fn the_planner_knows_where_the_mouse_is() {
+    let (r, _) = desk(&["wait 10\n", "done \"ok\"\n"], Answer::Yes);
+    assert!(
+        r.prompts[0].contains("The user's mouse pointer is at "),
+        "{}",
+        r.prompts[0]
+    );
+    assert!(!r.prompts[1].contains("mouse pointer is at"), "{}", r.prompts[1]);
 }
 
 #[test]

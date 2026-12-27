@@ -111,6 +111,8 @@ struct Leap {
     answers: Mutex<String>,
     /// An answer is shown or offered in the bar.
     answering: AtomicBool,
+    /// The last request ended with a question of Leap, which stands in the bar.
+    asked: AtomicBool,
     /// The voice the user chose. Empty: the system's own. None: not asked yet.
     speaker: Mutex<Option<String>>,
     /// Leap's own voices, once they are here and started.
@@ -998,8 +1000,9 @@ fn hear(
             return Ok(None);
         }
         let shown = on(&leap.answering) || !lock(&leap.panel).is_null();
-        if voice::to_answer(&said, shown).is_some() && (awake || voice::converse(&said, false) != Heard::Nothing) {
-            tell(json!({ "answer": voice::to_answer(&said, shown) }));
+        let answer = voice::to_answer(&said, shown, on(&leap.asked));
+        if answer.is_some() && (awake || voice::converse(&said, false) != Heard::Nothing) {
+            tell(json!({ "answer": answer }));
             return Ok(None);
         }
         // Without the name, a paused Leap hears nobody.
@@ -1083,7 +1086,7 @@ fn hear(
         return Ok(None);
     }
     let shown = on(&leap.answering) || !lock(&leap.panel).is_null();
-    if let Some(what) = voice::to_answer(said, shown) {
+    if let Some(what) = voice::to_answer(said, shown, on(&leap.asked)) {
         tell(json!({ "answer": what }));
         return Ok(None);
     }
@@ -1269,6 +1272,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
                 continue;
             }
             said = task.clone();
+            leap.asked.store(false, Ordering::SeqCst);
             *lock(&leap.last) = Record {
                 said: said.clone(),
                 before: recent.iter().cloned().collect(),
@@ -1322,6 +1326,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
             leap.stop(); // Esc or the user's own mouse: what waits is dropped too
         }
         lock(&leap.last).end.clone_from(&text);
+        leap.asked.store(text.starts_with("unclear"), Ordering::SeqCst);
         // "Write that in Notepad" is about the answer, not about how the task ended.
         let answers: Vec<String> = (lock(&leap.last).shown.iter())
             .filter_map(|l| Some(l.strip_prefix("Leap: ")?.to_string()))
@@ -1371,6 +1376,7 @@ fn main() {
             guide: AtomicBool::new(saved()["guide"] != false),
             answers: Mutex::new(saved_answers(&saved())),
             answering: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
             speaker: Mutex::new(saved()["speaker"].as_str().map(String::from)),
             mouth: Mutex::new(None),
             fetching: AtomicBool::new(false),
