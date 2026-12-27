@@ -138,6 +138,8 @@ pub struct Engine<U: Ui> {
     limited: bool,
     /// How long the last look at the screen took.
     looked: Duration,
+    /// The chart moved out of the way in this task.
+    stepped_aside: bool,
     /// How often each click was made in this task.
     clicks: HashMap<String, u32>,
     /// Something ran in this task, or the planner was told that nothing did.
@@ -173,6 +175,7 @@ impl<U: Ui> Engine<U> {
             notes: notes::home(),
             limited: true,
             looked: Duration::ZERO,
+            stepped_aside: false,
             clicks: HashMap::new(),
             acted: false,
             result: None,
@@ -395,12 +398,19 @@ impl<U: Ui> Engine<U> {
         planner.new_task();
         self.allow_unnamed = false;
         self.limited = planner.limited();
+        self.stepped_aside = false;
         self.clicks.clear();
         self.acted = false;
         self.taken_over = false;
         self.seen.clear();
-        self.refocus()?;
         let mut notes: Vec<String> = Vec::new();
+        if let Err(e) = self.refocus() {
+            // The step may need another window anyway, or none.
+            if !e.contains("come to the front") {
+                return Err(e);
+            }
+            notes.push(format!("Failed: {e}. Bring the window you need to the front first."));
+        }
         let mut idle = 0;
         let begun = Instant::now();
         self.frame()?;
@@ -1045,6 +1055,8 @@ impl<U: Ui> Engine<U> {
         // Leap's own window is black in the screenshot; never click it.
         let spots = [("x", "y"), ("x1", "y1"), ("x2", "y2")];
         let [w, h] = self.look.size.map(f64::from);
+        let at_x = (spots.iter().find_map(|(x, _)| c.args.get(*x).and_then(Value::as_f64)))
+            .or_else(|| points(c).next().map(|p| p.0));
         let on_leap = |d: &dyn Desktop| {
             points(c).any(|(x, y)| d.is_leap(self.look.view, x / w, y / h))
                 || spots.iter().any(|(x, y)| {
@@ -1053,10 +1065,21 @@ impl<U: Ui> Engine<U> {
                 })
         };
         if self.desktop.as_deref().is_some_and(on_leap) {
-            log.notes.push(format!(
-                "Not run: {} (that black area is Leap's own window; move the app's window if you need what is under it)",
-                c.raw
-            ));
+            let left = at_x.is_some_and(|x| x < w / 2.0);
+            // Its chart steps aside by itself, once: with windows on both halves there is no free side.
+            if self.ui.chart().is_some() && !std::mem::replace(&mut self.stepped_aside, true) {
+                self.ui
+                    .panel(serde_json::json!({ "side": if left { "right" } else { "left" } }));
+                log.notes.push(format!(
+                    "Not run: {} (Leap's chart was over it and moved away: do it again)",
+                    c.raw
+                ));
+            } else {
+                log.notes.push(format!(
+                    "Not run: {} (that black area is Leap's own window; move the app's window if you need what is under it)",
+                    c.raw
+                ));
+            }
             log.skip = true;
             return Ok(());
         }
@@ -1087,6 +1110,30 @@ impl<U: Ui> Engine<U> {
                 return Ok(());
             };
             result = again;
+        }
+        // Word's page is listed as a field, but it takes neither text nor the focus that way: click it, and add at the end.
+        if self.mode == Mode::Drive
+            && c.verb == "el_type"
+            && matches!(&result, Err(e) if e.ends_with("element takes no text"))
+            && let (Some(quote), Some((x, y))) = (c.raw.find('"'), at)
+            && !(self.desktop.as_deref()).is_some_and(|d| d.is_leap(self.look.view, x / w, y / h))
+        {
+            let text = format!("type {}", &c.raw[quote..]);
+            for (verb, raw) in [
+                ("click", format!("click {x:.0} {y:.0}")),
+                ("press", "press ctrl+end".into()),
+                ("type", text),
+            ] {
+                // The client reads the line itself.
+                let step = Command::new(verb, c.args.clone(), &raw, c.index);
+                let Some(done) = self.post(&step, confirmed, log)? else {
+                    return Ok(());
+                };
+                result = done;
+                if result.is_err() {
+                    break;
+                }
+            }
         }
         log.ran += 1;
         if matches!(c.verb.as_str(), "click" | "el_press") {

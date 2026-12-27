@@ -30,4 +30,5 @@ pub mod quick;
 pub mod remind;
 pub mod run;
 pub mod speaker;
+pub mod steps;
 pub mod voice;

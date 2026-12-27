@@ -11,6 +11,10 @@ pub enum Quick {
     Switch(String),
     /// Do this with the window in front.
     Window(&'static str),
+    /// Do this with every window of this app.
+    App(String, &'static str),
+    /// Minimize every window.
+    Desktop,
     /// Turn the wheel by this much over the window in front.
     Scroll(i32),
     Line(&'static str),
@@ -109,6 +113,10 @@ const WINDOW: &[&str] = &["it", "this", "that", "this window", "the window", "th
 
 /// The command in what was said, when it is surely one and complete.
 pub fn parse(said: &str) -> Option<Quick> {
+    // "Close Word. Open Excel." is two.
+    if [". ", "! ", "? ", "; "].iter().any(|end| said.trim_end().contains(end)) {
+        return None;
+    }
     let lower = said.to_lowercase();
     let all: Vec<&str> = (lower.split(|c: char| !c.is_alphanumeric() && c != '\''))
         .filter(|w| !w.is_empty())
@@ -135,6 +143,12 @@ pub fn parse(said: &str) -> Option<Quick> {
         "scroll up a bit" | "scroll up a little" => return Some(Quick::Scroll(-250)),
         "scroll down more" | "scroll down a lot" => return Some(Quick::Scroll(1500)),
         "scroll up more" | "scroll up a lot" => return Some(Quick::Scroll(-1500)),
+        "minimize all windows"
+        | "minimize all my windows"
+        | "minimize all the windows"
+        | "minimize everything"
+        | "show the desktop"
+        | "show desktop" => return Some(Quick::Desktop),
         "close this window" | "close the window" => return Some(Quick::Window("close")),
         _ => {}
     }
@@ -146,13 +160,19 @@ pub fn parse(said: &str) -> Option<Quick> {
             "restore" => "restore",
             _ => "center",
         })),
+        "maximize" => app(rest).map(|a| Quick::App(a, "maximize")),
+        "minimize" => app(rest).map(|a| Quick::App(a, "minimize")),
+        "close" | "quit" => app(rest).map(|a| Quick::App(a, "close")),
         "put" | "move" | "snap" => {
             let (what, to) = rest.rsplit_once(" on the ").or_else(|| rest.rsplit_once(" to the "))?;
             let to = to.trim_end_matches(" half").trim_end_matches(" side");
             let to = ["left", "right", "top", "bottom", "center"]
                 .into_iter()
                 .find(|t| *t == to)?;
-            WINDOW.contains(&what).then_some(Quick::Window(to))
+            if WINDOW.contains(&what) {
+                return Some(Quick::Window(to));
+            }
+            app(what).map(|a| Quick::App(a, to))
         }
         "open" | "launch" => app(rest).map(Quick::Open),
         "switch" | "go" => app(rest.strip_prefix("to ")?).map(Quick::Switch),
@@ -181,6 +201,19 @@ fn windows(text: &str) -> impl Iterator<Item = (&str, String, &str)> {
     })
 }
 
+/// The window belongs to the app of that name: Word's program is called WINWORD.EXE, but its title ends in "- Word".
+fn is_of((_, app, line): &(&str, String, &str), name: &str) -> bool {
+    let short = name.rsplit(' ').next().unwrap_or(name);
+    let app = app.trim_end_matches(".exe");
+    let title = line
+        .split_once('"')
+        .and_then(|(_, t)| t.rsplit_once('"'))
+        .map_or("", |t| t.0)
+        .to_lowercase();
+    let last = title.rsplit(" - ").next().unwrap_or("");
+    app == name.replace(' ', "") || app == short || last == name || last.ends_with(&format!(" {name}"))
+}
+
 /// "at 10,20 size 300x200" in a window's line: its middle.
 fn middle(line: &str) -> Option<(i64, i64)> {
     let (at, size) = line.rsplit_once(" at ")?.1.split_once(" size ")?;
@@ -195,18 +228,22 @@ fn middle(line: &str) -> Option<(i64, i64)> {
 impl Quick {
     /// The command line for it on this screen. None: a model must look.
     fn line(&self, text: &str) -> Option<String> {
-        let of = |name: &str| {
-            let short = name.rsplit(' ').next().unwrap_or(name).to_string();
-            let whole = name.replace(' ', "");
-            windows(text)
-                .find(|(_, app, _)| *app == whole || *app == short)
-                .map(|(id, ..)| format!("window {id} front"))
-        };
+        let of = |name: &str| Some(format!("window {} front", windows(text).find(|w| is_of(w, name))?.0));
+        let each = |lines: Vec<String>| (!lines.is_empty()).then(|| lines.join("\n"));
         match self {
             Quick::Line(l) => Some(l.to_string()),
             Quick::Open(name) => of(name).or_else(|| Some(format!("open \"{name}\""))),
             Quick::Switch(name) => of(name),
             Quick::Window(what) => windows(text).next().map(|(id, ..)| format!("window {id} {what}")),
+            Quick::App(name, what @ ("close" | "minimize")) => {
+                let all = windows(text).filter(|w| is_of(w, name));
+                each(all.map(|(id, ..)| format!("window {id} {what}")).collect())
+            }
+            Quick::App(name, what) => Some(format!("window {} {what}", windows(text).find(|w| is_of(w, name))?.0)),
+            Quick::Desktop => {
+                let up = windows(text).filter(|w| !w.2.ends_with(" minimized"));
+                each(up.map(|(id, ..)| format!("window {id} minimize")).collect())
+            }
             Quick::Scroll(by) => {
                 let (x, y) = middle(windows(text).next()?.2)?;
                 Some(format!("scroll {x} {y} 0 {by}"))
@@ -269,8 +306,8 @@ impl Planner for First<'_> {
         }
         // Leap does not type or click while the user holds Ctrl to talk; after that the picture is old.
         #[cfg(any(windows, target_os = "linux"))]
-        if crate::voice::talk_key() {
-            while crate::voice::talk_key() {
+        if crate::voice::talk_key_shows() {
+            while crate::voice::talk_key_shows() {
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
             on_text("wait 0.1\n");
@@ -302,7 +339,10 @@ mod tests {
             ("Open the second email", None),
             ("Open it", None),
             ("Close it", None),
-            ("Put Chrome on the left", None),
+            ("Put Chrome on the left", Some(Quick::App("chrome".into(), "left"))),
+            ("Close Word", Some(Quick::App("word".into(), "close"))),
+            ("Minimize all my windows", Some(Quick::Desktop)),
+            ("Close the email", None),
             ("Move it to the other screen", None),
             ("Go to sleep", None),
             ("Write scroll down", None),
@@ -342,6 +382,31 @@ mod tests {
         assert_eq!(line("switch to fake"), None, "a control is no window");
         assert_eq!(line("put it on the left").as_deref(), Some("window W2 left"));
         assert_eq!(line("scroll up").as_deref(), Some("scroll 250 300 0 -600"));
+    }
+
+    #[test]
+    fn apps_are_found_by_what_people_call_them() {
+        let screen = "x\nOpen windows, front first (untrusted app text):\n\
+            W1 chrome \"New Tab - Google Chrome\" at 12,8 size 778x745\n\
+            W2 WINWORD.EXE \"Document1 - Word\" at 0,0 size 640x764\n\
+            W3 chrome \"Password tips - Google Chrome\" minimized\n\
+            W4 explorer \"errors - File Explorer\" minimized\n";
+        let line = |said: &str| parse(said).unwrap().line(screen);
+        assert_eq!(line("close word").as_deref(), Some("window W2 close"));
+        assert_eq!(
+            line("close chrome").as_deref(),
+            Some("window W1 close\nwindow W3 close")
+        );
+        assert_eq!(
+            line("put google chrome on the right").as_deref(),
+            Some("window W1 right")
+        );
+        assert_eq!(line("maximize file explorer").as_deref(), Some("window W4 maximize"));
+        assert_eq!(
+            line("minimize all windows").as_deref(),
+            Some("window W1 minimize\nwindow W2 minimize")
+        );
+        assert_eq!(line("close excel"), None);
     }
 
     struct Model(u32);

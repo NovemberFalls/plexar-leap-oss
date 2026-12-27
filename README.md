@@ -18,9 +18,9 @@ listening", to pause; the microphone button is filled while Leap listens to you.
 name is dropped, on your computer. In a conversation Leap takes all speech it hears as meant for it, also from a TV.
 
 With Always listen on, Leap starts on "open Chrome and then ..." while you still talk. Only opening, finding and placing
-things starts early; the rest waits until you are done. With the key held, that is only apps and windows.
+things starts early; the rest waits until you are done. With Plexar as planner it splits what you say into steps and starts each as soon as you go on to the next.
 
-Leap remembers the last six requests, so "it" and "again" work. What you say while it works is done next. It does what
+Leap remembers the last twelve steps, so "it" and "again" work. What you say while it works is done next. It does what
 you asked and stops, and does nothing when the request is unclear. You see the pointer
 move to a place before Leap clicks there. The Stop button or Esc twice stops it (or saying "stop", with Always listen).
 So does using the mouse or keyboard while Leap is in the middle of a step.

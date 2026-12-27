@@ -85,7 +85,7 @@ impl Ear {
     const TALKING: u32 = 6; // 0.12 s: longer than a click
     const BREATH: u32 = 25; // 0.5 s: enough after a whole command
     const PAUSE: u32 = 45; // 0.9 s
-    const LONGEST: u32 = 1500; // 30 s
+    const LONGEST: u32 = 9000; // 3 minutes
 
     fn new() -> Self {
         Ear {
@@ -259,6 +259,16 @@ pub fn is_stop(said: &str) -> bool {
     words.len() <= 3 && matches!(words.first(), Some(&"stop" | &"cancel"))
 }
 
+/// The last word asks for more.
+fn unfinished(said: &str) -> bool {
+    let last = said.trim_end_matches(|c: char| !c.is_alphanumeric()).rsplit(' ').next();
+    let last = last.unwrap_or("").to_lowercase();
+    [
+        "and", "then", "the", "a", "to", "with", "or", "but", "also", "so", "in", "called",
+    ]
+    .contains(&last.as_str())
+}
+
 pub fn loudness(piece: &[f32]) -> f32 {
     (piece.iter().map(|s| s * s).sum::<f32>() / piece.len().max(1) as f32).sqrt()
 }
@@ -266,12 +276,65 @@ pub fn loudness(piece: &[f32]) -> f32 {
 #[cfg(any(windows, target_os = "linux"))]
 pub use engine::Engine;
 #[cfg(target_os = "linux")]
-pub use linux::{Mic, talk_key, typing};
+pub use linux::{Mic, talk_key, talk_key as talk_key_shows, typing};
 #[cfg(windows)]
-pub use win::{Mic, talk_key, typing};
+pub use win::{Mic, talk_key, talk_key_shows, typing};
+
+/// The text of long speech, made piece by piece: the engine loses words in long sound, and each look at speech that
+/// still grows would take longer than the one before.
+#[derive(Default)]
+pub struct Long {
+    done: usize,
+    text: String,
+}
+
+impl Long {
+    const PIECE: usize = RATE * 12;
+
+    pub fn text(
+        &mut self,
+        sound: &[f32],
+        text: &mut dyn FnMut(&[f32]) -> Result<String, String>,
+    ) -> Result<String, String> {
+        if sound.len() < self.done {
+            *self = Long::default();
+        }
+        // More than a piece, so that the cut is not at the word being said now.
+        while sound.len() - self.done > Self::PIECE + RATE * 2 {
+            let cut = self.done + quietest(&sound[self.done..self.done + Self::PIECE], Self::PIECE / 2);
+            let part = text(&sound[self.done..cut])?;
+            self.add(&part);
+            self.done = cut;
+        }
+        let rest = text(&sound[self.done..])?;
+        let mut all = Long {
+            done: 0,
+            text: self.text.clone(),
+        };
+        all.add(&rest);
+        Ok(all.text)
+    }
+
+    fn add(&mut self, part: &str) {
+        if !self.text.is_empty() && !part.is_empty() {
+            self.text.push(' ');
+        }
+        self.text.push_str(part);
+    }
+}
+
+/// The middle of the quietest 0.2 s after `from`: a pause between words.
+fn quietest(sound: &[f32], from: usize) -> usize {
+    const STEP: usize = RATE / 20;
+    let of = |at: &usize| loudness(&sound[*at..*at + STEP * 4]);
+    (from..sound.len() - STEP * 4)
+        .step_by(STEP)
+        .min_by(|a, b| of(a).total_cmp(&of(b)))
+        .map_or(sound.len(), |at| at + STEP * 2)
+}
 
 /// Shows the sound so far while somebody talks, about every 0.7 s, until the answer is that it is no use.
-/// On a slow computer less often, and not at all when a look takes most of a second.
+/// On a slow computer less often, and not at all when a look takes so long that sound would be lost meanwhile.
 struct Peek {
     next: std::time::Instant,
     on: bool,
@@ -296,14 +359,14 @@ impl Peek {
         }
         self.on = so_far(all);
         let took = begun.elapsed();
-        self.on &= took < Self::EVERY;
-        self.next = std::time::Instant::now() + Self::EVERY.max(took * 4);
+        self.on &= took < std::time::Duration::from_secs(2);
+        self.next = std::time::Instant::now() + Self::EVERY.max(took * 2);
     }
 }
 
 #[cfg(any(windows, target_os = "linux"))]
 impl Mic {
-    /// What is said while `held`, at most 30 s of it. `so_far`: see `Peek`.
+    /// What is said while `held`, at most 3 minutes of it. `so_far`: see `Peek`.
     pub fn while_held(
         &mut self,
         held: &dyn Fn() -> bool,
@@ -311,7 +374,7 @@ impl Mic {
         so_far: &mut dyn FnMut(&[f32]) -> bool,
     ) -> Result<Vec<f32>, String> {
         let (mut all, mut peek) = (Vec::new(), Peek::default());
-        while held() && all.len() < RATE * 30 {
+        while held() && all.len() < RATE * 180 {
             let from = all.len();
             std::thread::sleep(std::time::Duration::from_millis(30));
             self.read(&mut all)?;
@@ -352,7 +415,9 @@ impl Mic {
                         Some(said) => said,
                         None => text(&all)?,
                     };
-                    if done || whole(&said) {
+                    // "... and then open Excel and": more comes, after a longer thought.
+                    let more = unfinished(&said) && ear.quiet < Ear::PAUSE * 3 && ear.pieces < Ear::LONGEST;
+                    if (done && !more) || whole(&said) {
                         return Ok(Some(said));
                     }
                     before = Some(said);
@@ -406,6 +471,11 @@ mod win {
 
     /// The push-to-talk key, right Ctrl, is held, whatever app is in front.
     pub fn talk_key() -> bool {
+        down(VK_RCONTROL.0) || leap_windows::win::monitor::talk_key_held()
+    }
+
+    /// Windows and the apps see that key held too: what Leap types would become shortcuts.
+    pub fn talk_key_shows() -> bool {
         down(VK_RCONTROL.0)
     }
 
@@ -842,7 +912,8 @@ mod tests {
         assert_eq!(ear(&[(0.001, 5000)]), None);
         assert_eq!(ear(&[(0.001, 50), (0.2, 3), (0.001, 1000)]), None);
         // Someone who never pauses.
-        assert_eq!(ear(&[(0.001, 10), (0.1, 5000)]), Some(1510));
+        let on_and_on = [(0.1, 20), (0.01, 5)].repeat(400);
+        assert_eq!(ear(&on_and_on), Some(9000));
     }
 
     #[test]

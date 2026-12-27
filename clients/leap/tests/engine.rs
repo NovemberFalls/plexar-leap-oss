@@ -548,6 +548,20 @@ fn a_drawing_goes_out_as_held_strokes() {
 }
 
 #[test]
+fn a_page_that_takes_no_text_is_typed_into() {
+    let tree = vec![node("document", "Page 1 content", 200)];
+    let r = run_with(
+        Mode::Drive,
+        &["type #1 \"Hello World\"\n", "done \"ok\"\n"],
+        Answer::Yes,
+        None,
+        tree,
+    );
+    assert!(r.prompts[1].contains("Ran: type #1"), "{}", r.prompts[1]);
+    assert!(!r.desk.posted.borrow().is_empty());
+}
+
+#[test]
 fn the_same_click_again_and_again_ends_the_task() {
     let turns = ["press #2\npress #2\npress #2\npress #2\npress #2\n"; 12];
     let (r, _) = desk(&turns, Answer::Yes);

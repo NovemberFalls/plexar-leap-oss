@@ -27,6 +27,7 @@ use plexar_leap::quick::{self, First};
 use plexar_leap::remind;
 use plexar_leap::run::{Job, run};
 use plexar_leap::speaker::{self, Speaker};
+use plexar_leap::steps::{self, Steps};
 use plexar_leap::voice::{self, Heard};
 use serde_json::{Value, json};
 use tauri::{
@@ -60,13 +61,28 @@ const PLANNERS: &[(&str, &str, &str, Option<&str>)] = &[
 enum Do {
     /// Start the planner early, so the first task does not wait for it.
     Warm,
-    /// A request, and the value of `stops` when it was made.
-    Task(String, usize),
+    /// A request, all that was said when it is one step of that, and the value of `stops` when it was made.
+    Task(String, Option<String>, usize),
     /// A coding agent finished: the job and how it ended.
     Made(String, String),
 }
 
+/// What somebody is saying, on its way to become steps.
+struct Said {
+    /// Another number for each time somebody speaks.
+    id: usize,
+    text: String,
+    /// They have finished.
+    over: bool,
+    /// The value of `stops` when they began.
+    stops: usize,
+}
+
 struct Leap {
+    /// To the thread that makes steps.
+    said: Sender<Said>,
+    /// How often somebody spoke.
+    spoke: AtomicUsize,
     /// The user agreed to who receives the screen: Leap may listen.
     ready: AtomicBool,
     /// Always listening, instead of only while the key or button is held.
@@ -464,13 +480,17 @@ fn hold(on: bool, leap: State<Leap>) {
 }
 
 fn start(task: String, leap: &Leap) -> Result<(), String> {
+    queue(task, None, leap.stops.load(Ordering::SeqCst), leap)
+}
+
+fn queue(task: String, whole: Option<String>, stops: usize, leap: &Leap) -> Result<(), String> {
     let to = recipient(&lock(&leap.planner).clone())?;
     if !agreed(&to) {
         return Err("Agree first to who receives your screen.".into());
     }
     leap.jobs.fetch_add(1, Ordering::SeqCst);
     leap.work
-        .send(Do::Task(task, leap.stops.load(Ordering::SeqCst)))
+        .send(Do::Task(task, whole, stops))
         .map_err(|_| "Leap has stopped. Start it again.".into())
 }
 
@@ -694,6 +714,85 @@ fn engine(tell: &dyn Fn(Value)) -> Result<voice::Engine, String> {
     voice::Engine::load(&voice::engine_dir(), &voice::model_path().ok_or("no home folder")?)
 }
 
+/// Starts what was asked for: a reminder, or work for the planner.
+fn begin(task: String, whole: Option<String>, stops: usize, leap: &Leap, tell: &dyn Fn(Value)) {
+    if let Some((seconds, long, text)) = remind::parse(&task) {
+        return tell(match remind::set(seconds, &text) {
+            Ok(()) => json!({ "reminder": format!("I will remind you in {long}") }),
+            Err(e) => json!({ "error": e }),
+        });
+    }
+    tell(json!({ "task": task }));
+    if let Err(e) = queue(task, whole, stops, leap) {
+        tell(json!({ "error": e }));
+    }
+}
+
+/// Makes steps of what somebody says, also while they still talk. A thread of its own: the microphone must not wait.
+fn split(app: &AppHandle, heard: &Receiver<Said>) {
+    let leap = app.state::<Leap>();
+    let tell = |v: Value| drop(app.emit("voice", v));
+    let mut planner: Option<Box<dyn Planner>> = None;
+    let (mut steps, mut id) = (Steps::default(), 0);
+    while let Ok(mut now) = heard.recv() {
+        // Only the newest words count, but the end of a request is never skipped.
+        while !now.over {
+            match heard.try_recv() {
+                Ok(next) => now = next,
+                Err(_) => break,
+            }
+        }
+        if now.id != id {
+            (id, steps) = (now.id, Steps::default());
+        }
+        let stopped = || now.stops != leap.stops.load(Ordering::SeqCst);
+        if stopped() {
+            continue;
+        }
+        if !steps.any() && steps::single(&now.text) {
+            if now.over {
+                begin(now.text, None, now.stops, &leap, &tell);
+            }
+            continue;
+        }
+        let reply = (|| {
+            if planner.is_none() {
+                planner = Some(planner::make(&lock(&leap.planner).clone())?);
+            }
+            let p = planner.as_mut().ok_or("no planner")?;
+            p.answer(steps::RULES, &steps.question(&now.text, now.over))
+        })();
+        if stopped() {
+            continue;
+        }
+        match reply {
+            Ok(reply) => {
+                let new = steps.take(&reply, now.over);
+                if now.over && new.is_empty() && !leap.busy() {
+                    tell(json!({ "idle": true }));
+                }
+                for step in new {
+                    begin(step, Some(now.text.clone()), now.stops, &leap, &tell);
+                }
+                if now.over && !steps.any() {
+                    begin(now.text, None, now.stops, &leap, &tell);
+                }
+            }
+            Err(_) => {
+                planner = None; // perhaps a new key
+                if now.over {
+                    let task = if steps.any() {
+                        "do the rest of what the user said, after the steps already handled"
+                    } else {
+                        now.text.as_str()
+                    };
+                    begin(task.into(), Some(now.text.clone()), now.stops, &leap, &tell);
+                }
+            }
+        }
+    }
+}
+
 /// Listens for as long as the app runs.
 fn ears(app: &AppHandle) {
     let leap = app.state::<Leap>();
@@ -729,17 +828,7 @@ fn ears(app: &AppHandle) {
         match heard {
             Ok(None) => {}
             Ok(Some(task)) => {
-                if let Some((seconds, long, text)) = remind::parse(&task) {
-                    tell(match remind::set(seconds, &text) {
-                        Ok(()) => json!({ "reminder": format!("I will remind you in {long}") }),
-                        Err(e) => json!({ "error": e }),
-                    });
-                    continue;
-                }
-                tell(json!({ "task": task }));
-                if let Err(e) = start(task, &leap) {
-                    tell(json!({ "error": e }));
-                }
+                begin(task, None, leap.stops.load(Ordering::SeqCst), &leap, &tell);
             }
             Err(e) => {
                 mic = None;
@@ -803,6 +892,32 @@ fn hear(
         }
         return Ok(None);
     }
+    // Only the user's own server: elsewhere each look at a growing sentence would cost them.
+    let splits = lock(&leap.planner).starts_with("plexar");
+    let id = leap.spoke.fetch_add(1, Ordering::SeqCst) + 1;
+    let stops = Cell::new(None);
+    let sent = Cell::new(false);
+    let to_steps = |text: &str, over: bool| {
+        let stops = stops.get().unwrap_or_else(|| {
+            let now = leap.stops.load(Ordering::SeqCst);
+            stops.set(Some(now));
+            now
+        });
+        sent.set(true);
+        let text = text.trim().to_string();
+        leap.said.send(Said { id, text, over, stops }).is_ok()
+    };
+    // Said to Leap about itself; that is dealt with at the end.
+    let aside = |said: &str| voice::report(said).is_some() || lock(&leap.remark).is_some();
+    let halts = |said: &str| {
+        let last = said
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .rsplit(['.', '!', '?'])
+            .next();
+        voice::is_stop(said) || (sent.get() && last.is_some_and(voice::is_stop))
+    };
+    let long = RefCell::new(voice::Long::default());
+    let words = |sound: &[f32]| long.borrow_mut().text(sound, &mut |part| leap.text(part, false));
     if on(&leap.always) {
         let mic = match mic {
             Some(m) => m,
@@ -821,18 +936,30 @@ fn hear(
         };
         let talk = RefCell::new(Talk::default());
         let begun = Cell::new(false);
+        let owner = Cell::new(false);
         let Some(said) = mic.next(
             &|| on(&leap.always) && on(&leap.ready) && !leap.talks() && !on(&leap.learning),
             &mut level,
             &mut |sound| {
                 heard = sound.to_vec();
-                leap.text(sound, false)
+                words(sound)
             },
             &|said| voice::whole(talk.borrow().rest(said), awake || begun.get()),
             &mut |sound| {
-                let Ok(said) = leap.text(sound, false) else {
+                let Ok(said) = words(sound) else {
                     return false;
                 };
+                if splits {
+                    let task = match voice::converse(&said, awake) {
+                        Heard::Task(t) | Heard::Wake(Some(t)) if !aside(&said) => t,
+                        _ => return awake || voice::converse(&said, false) != Heard::Nothing,
+                    };
+                    if steps::single(task) {
+                        return true;
+                    }
+                    owner.set(owner.get() || !owner::known() || mine(sound).unwrap_or(false));
+                    return owner.get() && to_steps(task, false);
+                }
                 let Some(task) = talk.borrow_mut().early(&said, awake, false) else {
                     return awake || begun.get() || voice::converse(&said, false) != Heard::Nothing;
                 };
@@ -866,7 +993,7 @@ fn hear(
             tell(json!({ "logged": done? }));
             return Ok(None);
         }
-        if (leap.busy() || on(&leap.coding)) && voice::is_stop(&said) {
+        if (leap.busy() || on(&leap.coding) || sent.get()) && halts(&said) {
             leap.halt();
             return Ok(None);
         }
@@ -885,6 +1012,13 @@ fn hear(
             tell(json!({ "awake": awake }));
         };
         // A request made while Leap works is done after that.
+        if splits && let Heard::Task(task) | Heard::Wake(Some(task)) = voice::converse(&said, awake) {
+            if !awake {
+                turn(true);
+            }
+            to_steps(task, true);
+            return Ok(None);
+        }
         return Ok(match voice::converse(&said, on(&leap.awake)) {
             Heard::Nothing | Heard::Report(_) => None,
             Heard::Task(task) => Some(task.into()),
@@ -899,13 +1033,14 @@ fn hear(
         });
     }
     *mic = None; // the microphone is off until someone holds the key
-    if !talking() || leap.busy() {
+    // On Linux the held key would still take over from Leap at work.
+    if !talking() || (leap.busy() && !cfg!(windows)) {
         return Ok(None);
     }
     let begun = Instant::now();
     let shortcut = Cell::new(false);
     let held = || {
-        shortcut.set(shortcut.get() || (!on(&leap.held) && voice::typing()));
+        shortcut.set(shortcut.get() || (!on(&leap.held) && !leap.busy() && voice::typing()));
         talking() && !shortcut.get()
     };
     tell(json!({ "listen": true }));
@@ -913,9 +1048,15 @@ fn hear(
     let mut started = false;
     let sound = voice::Mic::open()?.while_held(&held, &mut level, &mut |sound| {
         // Elsewhere the held key still counts as the user taking over.
-        let Some(said) = leap.text(sound, false).ok().filter(|_| cfg!(windows)) else {
+        let Some(said) = words(sound).ok().filter(|_| cfg!(windows)) else {
             return false;
         };
+        if splits {
+            if let Some(task) = voice::request(&said).filter(|t| !aside(&said) && !steps::single(t)) {
+                to_steps(task, false);
+            }
+            return true;
+        }
         if let Some(task) = talk.early(&said, true, true) {
             started = true;
             return start(task, leap).is_ok();
@@ -931,9 +1072,9 @@ fn hear(
         return Ok(None);
     }
     tell(json!({ "think": true }));
-    let said = leap.text(&sound, false)?;
+    let said = words(&sound)?;
     let said = talk.rest(&said);
-    if started && voice::is_stop(said) {
+    if (started || sent.get() || leap.busy()) && halts(said) {
         leap.halt();
         return Ok(None);
     }
@@ -951,6 +1092,10 @@ fn hear(
         return Ok(None);
     }
     match voice::request(said) {
+        Some(task) if splits => {
+            to_steps(task, true);
+            Ok(None)
+        }
         Some(task) => Ok(Some(task.into())),
         None if started => Ok(None),
         None => {
@@ -1106,13 +1251,13 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
         let leap = app.state::<Leap>();
         if let Do::Made(job, end) = job {
             recent.push_back((job, end));
-            if recent.len() > 6 {
+            if recent.len() > 12 {
                 recent.pop_front();
             }
             continue;
         }
         let mut said = String::new();
-        if let Do::Task(task, stops) = &job {
+        if let Do::Task(task, _, stops) = &job {
             // In this order, so a stop in between is not lost.
             leap.stop.store(false, Ordering::SeqCst);
             if *stops != leap.stops.load(Ordering::SeqCst) {
@@ -1149,7 +1294,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
                 let _ = p.warm();
                 continue;
             }
-            (Ok(()), Some(p), Do::Task(task, _)) => {
+            (Ok(()), Some(p), Do::Task(task, whole, _)) => {
                 let job = Job {
                     mode: Mode::Drive,
                     app: None,
@@ -1160,6 +1305,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
                     planner: &mut first,
                     last: leap.last.clone(),
                 };
+                let task = whole.map_or(task.clone(), |w| steps::part(&task, &w));
                 let task = planner::in_conversation(&recent, &task);
                 run(&job, &mut noted, Bar(app.clone()), &task, &leap.stop, &mut |_| {})
             }
@@ -1186,7 +1332,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
             format!("you answered {:?}", answers.join("\n"))
         };
         recent.push_back((said, ended));
-        if recent.len() > 6 {
+        if recent.len() > 12 {
             recent.pop_front();
         }
         let left = leap.jobs.fetch_sub(1, Ordering::SeqCst) - 1;
@@ -1212,6 +1358,7 @@ fn main() {
         std::process::exit(code);
     }
     let (tx, rx) = channel();
+    let (to_split, heard) = channel();
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
@@ -1241,6 +1388,8 @@ fn main() {
             awake: AtomicBool::new(false),
             held: AtomicBool::new(false),
             work: tx,
+            said: to_split,
+            spoke: AtomicUsize::new(0),
             stop: Arc::default(),
             jobs: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
@@ -1308,6 +1457,10 @@ fn main() {
             start_mouth(&app);
             let handle = app.clone();
             std::thread::spawn(move || work(&handle, &rx));
+            #[cfg(windows)]
+            leap_windows::win::monitor::hide_talk_key();
+            let handle = app.clone();
+            std::thread::spawn(move || split(&handle, &heard));
             let handle = app.clone();
             // The graphics start-up needs a large stack.
             std::thread::Builder::new()
