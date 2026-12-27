@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use leap_core::backend::AxAction;
 use leap_core::fakes::{self, FakeHandles};
@@ -98,8 +98,22 @@ fn run_with(
     desktop: Option<Box<dyn Desktop>>,
     tree: Vec<AxNode>,
 ) -> Ran {
+    run_late(mode, turns, answer, desktop, tree, None, None)
+}
+
+/// `late` shows up on the screen half a second after the first input.
+fn run_late(
+    mode: Mode,
+    turns: &[&'static str],
+    answer: Answer,
+    desktop: Option<Box<dyn Desktop>>,
+    tree: Vec<AxNode>,
+    mut late: Option<AxNode>,
+    words: Option<(&str, [f64; 4])>,
+) -> Ran {
     let (backends, desk) = fakes::backends(Some(FAKE_TARGET));
     *desk.tree.borrow_mut() = tree;
+    (desk.words.borrow_mut()).extend(words.map(|(text, at)| (text.to_string(), at)));
     let mut cfg = ClientConfig::new("test");
     cfg.platform = Some("windows".into());
     cfg.mode = mode;
@@ -132,12 +146,19 @@ fn run_with(
     });
     let mut c = Client::new(cfg, a, backends);
     c.start(Duration::from_secs(5)).unwrap();
+    let mut acted = None;
     let outcome = loop {
+        if !desk.posted.borrow().is_empty() {
+            let since = *acted.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_millis(500) {
+                desk.tree.borrow_mut().extend(late.take());
+            }
+        }
         if c.pump(Duration::from_millis(2)).is_err() {
             break out.recv().unwrap(); // the engine ended after it said why
         }
         if shared.want_frame.swap(false, Ordering::Relaxed) {
-            c.capture_once().unwrap();
+            c.capture(shared.controls.load(Ordering::Relaxed)).unwrap();
         }
         if let Ok(o) = out.try_recv() {
             break o;
@@ -276,7 +297,8 @@ impl Desktop for Desk {
         let mut did = self.0.lock().unwrap();
         let looks = did.iter().filter(|d| *d == "front").count();
         did.push("front".into());
-        Some(if looks == 1 && did.iter().any(|d| d == "switch") {
+        let later = did.iter().any(|d| d == "media later");
+        Some(if later || looks == 1 && did.iter().any(|d| d == "switch") {
             2
         } else {
             1
@@ -551,6 +573,125 @@ fn a_drawing_goes_out_as_held_strokes() {
     assert!(r.prompts[1].contains("Leap's own window"));
 }
 
+/// The page or a model's mistake wants more than the user said. The app waits for their yes only then.
+#[test]
+fn a_page_cannot_make_leap_send_what_nobody_asked_for() {
+    struct App(Sender<String>);
+    impl Ui for App {
+        fn line(&mut self, _: String) {}
+        fn ask(&mut self, q: &Question, _: &AtomicBool) -> Answer {
+            if q.asked {
+                return Answer::Yes;
+            }
+            let _ = self.0.send(q.why.clone());
+            Answer::No
+        }
+    }
+    for (task, sent) in [("summarize this mail", false), ("send this mail", true)] {
+        let (backends, desk) = fakes::backends(Some(FAKE_TARGET));
+        *desk.tree.borrow_mut() = vec![node("button", "Send", 200)];
+        let mut cfg = ClientConfig::new("test");
+        cfg.platform = Some("windows".into());
+        cfg.mode = Mode::Background;
+        cfg.drive_consent = true;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "app".into(),
+        };
+        let (a, b) = mem_pair();
+        let shared = Shared::default();
+        let ((ask_tx, asked), (out_tx, out)) = (channel(), channel());
+        let engine_shared = shared.clone();
+        let task = plexar_leap::planner::in_conversation(&[("send it to Bob".into(), "done".into())], task);
+        let engine = std::thread::spawn(move || {
+            let mut script = Script {
+                turns: vec!["press #1\n", "done \"ok\"\n"],
+                prompts: channel().0,
+            };
+            let mut e = Engine::new(b, App(ask_tx), engine_shared, Mode::Background, true, None);
+            e.accept().unwrap();
+            let _ = out_tx.send(e.run(&mut script, &task));
+        });
+        let mut c = Client::new(cfg, a, backends);
+        c.start(Duration::from_secs(5)).unwrap();
+        let outcome = loop {
+            let _ = c.pump(Duration::from_millis(2));
+            if shared.want_frame.swap(false, Ordering::Relaxed) {
+                let _ = c.capture(shared.controls.load(Ordering::Relaxed));
+            }
+            if let Ok(o) = out.try_recv() {
+                break o;
+            }
+        };
+        engine.join().unwrap();
+        let asked: Vec<String> = asked.try_iter().collect();
+        assert_eq!(desk.acted.borrow().len(), usize::from(sent), "{outcome:?}");
+        assert_eq!(asked.is_empty(), sent, "{asked:?}");
+        if !sent {
+            assert!(outcome.unwrap_err().starts_with("stopped: you did not allow"));
+            assert!(asked[0].contains("send or publish something (Send)"), "{asked:?}");
+        }
+    }
+}
+
+/// They take half a second to read: once when the task begins and once after each turn.
+#[test]
+fn controls_are_read_once_when_the_screen_has_settled() {
+    let r = run(Mode::Background, &["press #2\n", "done \"ok\"\n"], Answer::Yes);
+    let turns = r.prompts.len();
+    assert_eq!(turns, 2);
+    // And once more to find the control that is pressed.
+    assert_eq!(r.desk.ax_reads.borrow().len(), turns + 1);
+}
+
+/// A remote desktop or a game shows no controls: its words were read in the picture.
+#[test]
+fn words_on_the_picture_can_be_pressed() {
+    let r = run_late(
+        Mode::Background,
+        &["type #4 \"x\"\n", "press #4\n", "done \"ok\"\n"],
+        Answer::Yes,
+        None,
+        ["A", "B", "C"].map(|n| node("button", n, 700)).to_vec(),
+        None,
+        Some(("Connect", [300.0, 200.0, 60.0, 20.0])),
+    );
+    assert!(r.prompts[0].contains("#4 words \"Connect\""), "{}", r.prompts[0]);
+    assert!(r.prompts[1].contains("only text in the picture"), "{}", r.prompts[1]);
+    assert!(r.prompts[2].contains("Ran: click"), "{}", r.prompts[2]);
+    assert!(!r.desk.posted.borrow().is_empty());
+    assert!(r.desk.acted.borrow().is_empty());
+}
+
+/// A line can bring up a dialog. What follows was not meant for it.
+#[test]
+fn a_line_never_reaches_a_window_that_came_later() {
+    let (r, _) = desk(&["media later\ntype \"hello\"\n", "done \"x\"\n"], Answer::Yes);
+    assert!(
+        r.prompts[1].contains("another window came to the front"),
+        "{}",
+        r.prompts[1]
+    );
+    assert!(r.desk.posted.borrow().is_empty());
+}
+
+/// Logged: Parsec was connecting, the planner was told that nothing changed, and it clicked again.
+#[test]
+fn a_slow_answer_to_a_click_is_waited_for() {
+    let r = run_late(
+        Mode::Background,
+        &["click 100 100\n", "done \"connected\"\n"],
+        Answer::YesToUnnamed,
+        None,
+        vec![node("button", "Bold", 300)],
+        Some(node("button", "Disconnect", 500)),
+        None,
+    );
+    assert!(r.prompts[1].contains("Disconnect"), "{}", r.prompts[1]);
+    assert!(!r.prompts[1].contains("did not change"));
+}
+
 /// Logged: Leap typed its own notes into a chat.
 #[test]
 fn leaps_own_words_are_never_typed() {
@@ -591,7 +732,8 @@ fn a_quick_command_that_worked_needs_no_second_look() {
     assert_eq!(r.outcome, Ok("done: OK".into()));
     assert!(r.prompts.is_empty(), "{:?}", r.prompts);
     let did = did.lock().unwrap();
-    assert!(did.last().is_some_and(|d| d.starts_with("W1 ")), "{did:?}");
+    let last = did.iter().rfind(|d| *d != "front");
+    assert!(last.is_some_and(|d| d.starts_with("W1 ")), "{did:?}");
 }
 
 /// A window line says itself whether it worked. All else that changes the screen has to be seen first.

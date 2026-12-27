@@ -309,6 +309,20 @@ impl Walk<'_> {
         ok
     }
 
+    /// Without the app's other main windows, when one is active: their controls must not be mixed with its own.
+    fn front_only(&mut self, windows: Vec<ObjRef>) -> Vec<ObjRef> {
+        let info = |w: &ObjRef, src: &mut dyn Source| {
+            let i = src.info(w).unwrap_or_default();
+            (i.role_name == "frame", has_state(&i.states, state::ACTIVE))
+        };
+        let known: Vec<_> = (windows.into_iter()).map(|w| (info(&w, self.src), w)).collect();
+        let active = known.iter().any(|((frame, active), _)| *frame && *active);
+        (known.into_iter())
+            .filter(|((frame, on), _)| !active || !frame || *on)
+            .map(|(_, w)| w)
+            .collect()
+    }
+
     fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES || Instant::now() > self.until {
             return None;
@@ -376,7 +390,11 @@ impl Walk<'_> {
             rect,
             obj: obj.clone(),
         });
-        for child in self.src.children(obj).unwrap_or_default() {
+        let mut children = self.src.children(obj).unwrap_or_default();
+        if depth == 0 {
+            children = self.front_only(children);
+        }
+        for child in children {
             if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
                 continue;
             }
@@ -438,6 +456,36 @@ pub mod tests {
     use super::*;
     use leap_core::privacy::element_table;
     use std::collections::HashMap;
+
+    #[test]
+    fn only_the_active_window_of_an_app_is_read() {
+        let mut b = FakeBus::fixture();
+        let root = obj(":1.5", "/org/a11y/atspi/accessible/root");
+        let other = obj(":1.5", "/w2");
+        b.add(other.clone(), "frame", 23, "Other", [0, 0, 400, 300], vec![], None);
+        b.nodes.get_mut(&root).unwrap().1.push(other.clone());
+        let titles = |b: &mut FakeBus| {
+            let (_, listed) = read_tree(
+                b,
+                TargetBinding { pid: 10, start_time: 7 },
+                &Alive(HashMap::from([(10, 7)])),
+                [0.0, 0.0, 1000.0, 1000.0],
+                [1000, 1000],
+            )
+            .unwrap();
+            listed.into_iter().filter_map(|l| l.title).collect::<Vec<_>>()
+        };
+        assert!(
+            titles(&mut b).contains(&"Go".to_string()),
+            "none is active: all are read"
+        );
+        b.nodes.get_mut(&other).unwrap().0.states[0] |= 1 << state::ACTIVE;
+        let now = titles(&mut b);
+        assert!(
+            now.contains(&"Other".to_string()) && !now.contains(&"Go".to_string()),
+            "{now:?}"
+        );
+    }
 
     #[test]
     fn a_press_is_found_whatever_the_desktop_language() {

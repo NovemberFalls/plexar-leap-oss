@@ -103,6 +103,18 @@ pub fn ax_windows(windows: &[(isize, &str)]) -> Vec<isize> {
         .collect()
 }
 
+/// Of an app's windows, front first as (window, its root owner, has a title bar): the one in front with its dialogs and
+/// menus. Another main window of the app has its own controls, which must not be mixed with these.
+pub fn with_front(windows: &[(isize, isize, bool)]) -> Vec<isize> {
+    let Some(front) = windows.iter().find(|w| w.2).or(windows.first()) else {
+        return Vec::new();
+    };
+    (windows.iter())
+        .filter(|w| w.1 == front.1 || !w.2)
+        .map(|w| w.0)
+        .collect()
+}
+
 /// The image path names the Store frame host (any folder, any case).
 pub fn is_frame_host_image(image_path: &str) -> bool {
     image_path
@@ -383,6 +395,17 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    /// Logged: the buttons of two Chrome windows came as one list.
+    #[test]
+    fn only_the_front_window_is_read() {
+        // A menu without an owner, a dialog of window 10, window 10, and another main window.
+        let all = [(30, 30, false), (11, 10, true), (10, 10, true), (20, 20, true)];
+        assert_eq!(with_front(&all), [30, 11, 10]);
+        assert_eq!(with_front(&all[3..]), [20]);
+        assert_eq!(with_front(&[(1, 1, false), (2, 2, false)]), [1, 2]);
+        assert!(with_front(&[]).is_empty());
     }
 
     #[test]

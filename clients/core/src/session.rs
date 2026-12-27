@@ -16,7 +16,7 @@ use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding, WindowInfo};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -184,6 +184,8 @@ pub struct Client<T: Transport> {
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
+    /// This app shows its controls to nobody (a remote desktop, a game): the frames show only its windows, larger.
+    zoom: Option<TargetBinding>,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
@@ -211,6 +213,55 @@ pub struct Client<T: Transport> {
     refusals: Vec<InputRefusal>,
 }
 
+/// So few names that the app is probably one picture to us: only its title bar, or nothing.
+fn is_bare(elements: &[AxElement]) -> bool {
+    let named = |e: &&AxElement| {
+        [&e.title, &e.label, &e.value]
+            .into_iter()
+            .flatten()
+            .any(|t| !t.trim().is_empty())
+    };
+    elements.iter().filter(named).count() < 8
+}
+
+/// The part of the display around the app's windows. None: that is most of the display anyway.
+fn own_part(app: TargetBinding, windows: &[WindowInfo], [x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
+    let own = windows.iter().filter(|i| i.owner == app && i.on_screen);
+    let [l, t, r, b] = own.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |all, i| {
+        let [ix, iy, iw, ih] = i.rect;
+        [
+            all[0].min(ix.max(x)),
+            all[1].min(iy.max(y)),
+            all[2].max((ix + iw).min(x + w)),
+            all[3].max((iy + ih).min(y + h)),
+        ]
+    });
+    let part = [l, t, r - l, b - t].map(f64::round);
+    (part[2] >= 100.0 && part[3] >= 100.0 && part[2] * part[3] < 0.8 * w * h).then_some(part)
+}
+
+/// Add what was read in the picture to the table, as controls that can be clicked.
+fn add_words(els: &mut Vec<AxElement>, words: Vec<(String, [f64; 4])>, region: [f64; 4], frame: [u32; 2]) {
+    let known: Vec<String> = els.iter().filter_map(|e| e.title.clone()).collect();
+    let (sx, sy) = (f64::from(frame[0]) / region[2], f64::from(frame[1]) / region[3]);
+    let words = words.into_iter().filter(|(text, _)| !known.contains(text)).take(150);
+    for (text, [x, y, w, h]) in words {
+        els.push(AxElement {
+            n: Some(els.len() as u32 + 1),
+            role: WORDS_ROLE.into(),
+            title: Some(text),
+            x: ((x - region[0]) * sx).round() as i64,
+            y: ((y - region[1]) * sy).round() as i64,
+            w: (w * sx).round() as i64,
+            h: (h * sy).round() as i64,
+            ..Default::default()
+        });
+    }
+}
+
+/// The role of a text that was read in the picture. Nothing can be done with it but click there.
+pub const WORDS_ROLE: &str = "words";
+
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
@@ -227,6 +278,7 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
+            zoom: None,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
@@ -357,6 +409,11 @@ impl<T: Transport> Client<T> {
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.capture(true)
+    }
+
+    /// `controls`: with the element table, which takes far longer to read than the picture.
+    pub fn capture(&mut self, controls: bool) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -381,10 +438,37 @@ impl<T: Transport> Client<T> {
             );
             plan.hide_password_managers = true;
         }
+        let focus = self.cfg.focus.filter(|_| plan.keep.is_none());
+        let close_up = focus.and_then(|app| own_part(app, &windows, bounds));
+        if focus.is_some() && self.zoom == focus {
+            plan.region = close_up.unwrap_or(bounds);
+        }
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
-        let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        let mut captured = self.now();
+        let mut frame = self.b.capture.grab(display, &plan)?;
+        let target = self.read_target().filter(|_| controls);
+        let mut table = None;
+        if let Some(app) = target {
+            let read = |b: &mut Backends, region, size| {
+                (b.ax.tree(app, region, size)).map(|tree| privacy::element_table(&tree, app, size))
+            };
+            let mut found = read(&mut self.b, plan.region, [frame.width, frame.height]);
+            let bare = found.as_ref().is_ok_and(|(els, _)| is_bare(els));
+            let region = close_up.filter(|_| bare).unwrap_or(bounds);
+            self.zoom = focus.filter(|_| bare);
+            if plan.keep.is_none() && region != plan.region {
+                plan.region = region;
+                captured = self.now();
+                frame = self.b.capture.grab(display, &plan)?;
+                found = read(&mut self.b, plan.region, [frame.width, frame.height]);
+            }
+            if let (true, Ok((els, _))) = (bare, &mut found) {
+                let words = self.b.capture.words(display, &plan);
+                add_words(els, words, plan.region, [frame.width, frame.height]);
+            }
+            table = Some(found);
+        }
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
@@ -395,7 +479,7 @@ impl<T: Transport> Client<T> {
         let size = [frame.width, frame.height];
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
-        let private = plan.keep.is_some();
+        let part = plan.keep.is_some() || plan.region != bounds;
         let meta = FrameMeta {
             seq,
             width: frame.width,
@@ -403,7 +487,7 @@ impl<T: Transport> Client<T> {
             display,
             scale: frame.width as f64 / plan.region[2],
             changed_rect: None,
-            region: private.then_some(plan.region),
+            region: part.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
         };
@@ -418,8 +502,8 @@ impl<T: Transport> Client<T> {
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
-        if let Some(target) = self.read_target() {
-            self.send_table(target, seq, plan.region, size)?;
+        if let Some(table) = table {
+            self.send_table(table?, seq, size)?;
         }
         Ok(true)
     }
@@ -467,9 +551,12 @@ impl<T: Transport> Client<T> {
         m.map(|(_, m)| *m).ok_or_else(|| "no_frame_mapping".into())
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+    fn send_table(
+        &mut self,
+        (elements, truncated): (Vec<AxElement>, bool),
+        seq: u32,
+        size: [u32; 2],
+    ) -> Result<(), String> {
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {

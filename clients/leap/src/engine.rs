@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use leap_core::media;
 use leap_core::privacy::SECURE_FIELD;
 use leap_core::protocol::{Commands, ElementRef, Mode, SessionCreated, WireCommand, encode, ev};
+use leap_core::session::WORDS_ROLE;
 use leap_core::transport::{Incoming, MemTransport, Transport};
 use leap_lines::{Command, Elements, LineParser, Parsed, parse_line};
 use leap_protocol::brain::{AxElement, ClientEvent, Incoming as FromClient};
@@ -41,6 +42,8 @@ const SLOW_FRAME: Duration = Duration::from_secs(20);
 const SETTLE: Duration = Duration::from_millis(700);
 /// Text of this many characters is pasted where that is safe.
 const PASTE: usize = 150;
+/// How long an app may take to show anything after a click, before the planner is told that nothing changed.
+const REACT: Duration = Duration::from_millis(900);
 const LINE_WAIT: Duration = Duration::from_secs(40);
 
 /// Flags shared with the client loop.
@@ -50,6 +53,8 @@ pub struct Shared {
     pub stop: Arc<AtomicBool>,
     /// The engine wants a frame now.
     pub want_frame: Arc<AtomicBool>,
+    /// With its element table.
+    pub controls: Arc<AtomicBool>,
     /// That frame, and its element table if there is one, has been sent.
     pub sent: Arc<AtomicBool>,
     /// A game the client loop must play now, and how it went.
@@ -88,6 +93,8 @@ pub struct Question {
     pub why: String,
     /// Asked only because nothing names the target: `YesToUnnamed` is offered.
     pub unknown: bool,
+    /// The user's own words ask for it already, or it is harmless.
+    pub asked: bool,
 }
 
 #[derive(Default)]
@@ -108,6 +115,8 @@ struct TurnLog {
     /// Told to the planner next turn.
     notes: Vec<String>,
     ran: usize,
+    /// A click or a press was among them: the app may need a moment to react.
+    clicked: bool,
     done: Option<String>,
     /// Skip the rest of this turn (a line failed or was refused).
     skip: bool,
@@ -150,6 +159,8 @@ pub struct Engine<U: Ui> {
     many: bool,
     /// Something ran in this task, or the planner was told that nothing did.
     acted: bool,
+    /// The user's own words of this task.
+    said: String,
     /// The last result that came in, with its command.
     result: Option<(String, Result<Value, String>)>,
     taken_over: bool,
@@ -186,6 +197,7 @@ impl<U: Ui> Engine<U> {
             stepped_aside: false,
             clicks: HashMap::new(),
             acted: false,
+            said: String::new(),
             result: None,
             taken_over: false,
             seen: String::new(),
@@ -275,8 +287,9 @@ impl<U: Ui> Engine<U> {
         Ok(true)
     }
 
-    /// Ask for one new frame and wait for it (and its element table).
-    fn frame(&mut self) -> Result<(), String> {
+    /// Ask for one new frame and wait for it (and for its element table, with `controls`).
+    fn frame(&mut self, controls: bool) -> Result<(), String> {
+        self.shared.controls.store(controls, Ordering::Relaxed);
         let before = self.look.seq;
         self.shared.sent.store(false, Ordering::Release);
         self.shared.want_frame.store(true, Ordering::Relaxed);
@@ -293,7 +306,7 @@ impl<U: Ui> Engine<U> {
             let all_in = !self.pump(Duration::from_millis(5))? && sent;
             if self.look.seq != before && self.look.size[0] > 0 {
                 let by = *table_by.get_or_insert(Instant::now() + Duration::from_millis(1500));
-                if !self.bound || self.look.table.is_some() {
+                if !self.bound || !controls || self.look.table.is_some() {
                     return Ok(());
                 }
                 if all_in || Instant::now() > by {
@@ -316,13 +329,13 @@ impl<U: Ui> Engine<U> {
     /// A frame of a screen that has stopped changing (or `SETTLE` is over).
     fn settled_frame(&mut self) -> Result<(), String> {
         let until = Instant::now() + SETTLE;
-        self.frame()?;
+        self.frame(false)?;
         loop {
             let last = std::mem::take(&mut self.look.jpeg);
             std::thread::sleep(Duration::from_millis(40));
-            self.frame()?;
+            self.frame(false)?;
             if self.look.jpeg == last || Instant::now() > until {
-                return Ok(());
+                return self.frame(true);
             }
         }
     }
@@ -407,6 +420,8 @@ impl<U: Ui> Engine<U> {
     /// Run one task to its end. Ok is what to tell the user.
     pub fn run(&mut self, planner: &mut dyn Planner, task: &str) -> Result<String, String> {
         planner.new_task();
+        self.said = planner::users_words(task).into();
+        self.floor.new_task();
         self.allow_unnamed = false;
         self.limited = planner.limited();
         self.stepped_aside = false;
@@ -430,7 +445,7 @@ impl<U: Ui> Engine<U> {
         }
         let mut idle = 0;
         let begun = Instant::now();
-        self.frame()?;
+        self.frame(true)?;
         self.looked = begun.elapsed();
         for turn in 1u32.. {
             if self.limited && turn > MAX_TURNS {
@@ -448,6 +463,9 @@ impl<U: Ui> Engine<U> {
                 "Screenshot: {}x{}, display {}.\n",
                 self.look.size[0], self.look.size[1], self.look.view.display
             ));
+            if self.look.view.region.is_some() {
+                text.push_str("It shows only the app in front. To work in another one, bring it to the front first.\n");
+            }
             text.push_str(&format!("You are the planner {}.\n", planner.name()));
             if planner.grid() {
                 text.push_str("Write X and Y on a 0-1000 grid.\n");
@@ -503,9 +521,17 @@ impl<U: Ui> Engine<U> {
             self.acted |= log.ran > 0;
             notes = log.notes;
             let begun = Instant::now();
+            if log.clicked {
+                self.frame(false)?;
+                while self.look.jpeg == before.0 && begun.elapsed() < REACT {
+                    std::thread::sleep(Duration::from_millis(60));
+                    self.frame(false)?;
+                }
+            }
             self.settled_frame()?;
             self.looked = begun.elapsed();
-            if (&self.look.jpeg, &self.look.elements) == (&before.0, &before.1) {
+            let same = |look: &Look| (&look.jpeg, &look.elements) == (&before.0, &before.1);
+            if same(&self.look) {
                 idle += 1;
                 notes.push("The screen did not change.".into());
                 if idle >= MAX_IDLE_TURNS {
@@ -590,9 +616,9 @@ impl<U: Ui> Engine<U> {
     /// One whole line from the planner.
     fn line(&mut self, parser: &mut LineParser, line: &str, size: [f64; 2], log: &mut TurnLog) -> Result<(), String> {
         let t = line.trim();
-        if log.ran == 0 && acts(t) && !self.over(log) && self.other_window() {
+        if acts(t) && !self.over(log) && self.other_window() {
             log.notes.push(format!(
-                "Not run: {} (another window came to the front while you were thinking; look again)",
+                "Not run: {} (another window came to the front; look again)",
                 shown(t)
             ));
             log.skip = true;
@@ -637,7 +663,7 @@ impl<U: Ui> Engine<U> {
             return Ok(());
         }
         if let Some(job) = t.strip_prefix("code ") {
-            self.code(t, job, log);
+            self.code(t, job, log)?;
             return Ok(());
         }
         let frame = self.look.size.map(f64::from);
@@ -726,12 +752,16 @@ impl<U: Ui> Engine<U> {
                 let (x, y) = ((e.x + e.w / 2) as f64, (e.y + e.h / 2) as f64);
                 x > x1 && x < x2 && y > y1 && y < y2
             })
-            .find_map(|e| self.floor.risky(e));
-        if let Some(why) = risky
+            .map(|e| (self.floor.unasked_on(&self.said, e), self.floor.risky(e)));
+        let (unasked, risky): (Vec<_>, Vec<_>) = risky.unzip();
+        let unasked = unasked.into_iter().flatten().next();
+        let asked = unasked.is_none();
+        if let Some(why) = unasked.or_else(|| risky.into_iter().flatten().next())
             && !self.allowed(
                 line,
                 &format!("clicks by itself in an area where it also {why}"),
                 false,
+                asked,
                 log,
             )?
         {
@@ -784,9 +814,9 @@ impl<U: Ui> Engine<U> {
     }
 
     /// `code "job"`: the agent works on by itself, so this ends the task.
-    fn code(&mut self, line: &str, job: &str, log: &mut TurnLog) {
+    fn code(&mut self, line: &str, job: &str, log: &mut TurnLog) -> Result<(), String> {
         if self.over(log) {
-            return;
+            return Ok(());
         }
         let job = match parse_line(&format!("type {job}"), None, None, 0, None, true) {
             Some(Parsed::Command(c)) => (c.args.get("text").and_then(Value::as_str)).map(|t| t.trim().to_string()),
@@ -795,7 +825,14 @@ impl<U: Ui> Engine<U> {
         let done = match job.filter(|j| !j.is_empty()) {
             None => Err("write code \"the job\", 2000 characters at most".into()),
             Some(_) if self.mode != Mode::Drive => Ok("a coding agent would do this".into()),
-            Some(job) => self.ui.code(&job),
+            Some(job) => {
+                if let Some(why) = floor::unasked_line(&self.said, line)
+                    && !self.allowed(line, &why, false, false, log)?
+                {
+                    return Ok(());
+                }
+                self.ui.code(&job)
+            }
         };
         match done {
             Ok(said) => {
@@ -807,6 +844,7 @@ impl<U: Ui> Engine<U> {
                 log.skip = true;
             }
         }
+        Ok(())
     }
 
     /// Paste a long `type` line, whole: Word drops a space between two pastes.
@@ -817,11 +855,12 @@ impl<U: Ui> Engine<U> {
             return Ok(false);
         }
         let mut text = String::new();
-        let mut question = None;
+        let (mut question, mut unasked) = (None, None);
         for piece in pieces {
             let Some(Parsed::Command(c)) = parse_line(piece.trim_end(), None, None, 0, None, true) else {
                 return Ok(false);
             };
+            unasked = unasked.or_else(|| self.floor.unasked(&self.said, &c, &self.look.elements));
             match self.floor.check(&c, &self.look.elements) {
                 Verdict::Deny(_) => return Ok(false), // refused, with the reason, when it is typed
                 Verdict::Ask { why, .. } => question = question.or(Some(why)),
@@ -829,8 +868,9 @@ impl<U: Ui> Engine<U> {
             }
             text.push_str(c.args.get("text").and_then(Value::as_str).unwrap_or_default());
         }
-        if let Some(why) = question
-            && !self.allowed(line, &why, false, log)?
+        let asked = unasked.is_none();
+        if let Some(why) = unasked.or(question)
+            && !self.allowed(line, &why, false, asked, log)?
         {
             return Ok(true);
         }
@@ -947,7 +987,14 @@ impl<U: Ui> Engine<U> {
             log.ran += 1;
             return Ok(());
         }
-        if matches!(window, Some((_, Do::Close))) && !self.allowed(line, "closes a window", false, log)? {
+        let closes = matches!(window, Some((_, Do::Close)));
+        let unasked = (closes || window.is_none())
+            .then(|| floor::unasked_line(&self.said, line))
+            .flatten();
+        let asked = unasked.is_none();
+        if let Some(why) = unasked.or(closes.then(|| "closes a window".into()))
+            && !self.allowed(line, &why, false, asked, log)?
+        {
             return Ok(());
         }
         let view = self.look.view;
@@ -970,6 +1017,8 @@ impl<U: Ui> Engine<U> {
         };
         log.ran += 1;
         log.moved = true;
+        // What comes next is meant for the window that this brought to the front.
+        self.look.front = self.desktop.as_ref().and_then(|d| d.front());
         log.look |= !matches!(window, Some((_, ref w)) if !matches!(w, Do::Close));
         match done {
             Ok(what) => {
@@ -986,8 +1035,15 @@ impl<U: Ui> Engine<U> {
         Ok(())
     }
 
-    /// Ask the user. A no ends the task.
-    fn allowed(&mut self, what: &str, why: &str, unknown: bool, log: &mut TurnLog) -> Result<bool, String> {
+    /// Ask the user. A no ends the task. `asked`: their own words ask for it already.
+    fn allowed(
+        &mut self,
+        what: &str,
+        why: &str,
+        unknown: bool,
+        asked: bool,
+        log: &mut TurnLog,
+    ) -> Result<bool, String> {
         if let Some(d) = &mut self.desktop {
             d.remember_front();
         }
@@ -995,6 +1051,7 @@ impl<U: Ui> Engine<U> {
             what: what.into(),
             why: why.into(),
             unknown,
+            asked,
         };
         match self.ui.ask(&q, &self.shared.stop) {
             Answer::No => {
@@ -1006,7 +1063,33 @@ impl<U: Ui> Engine<U> {
         }
         // The question may have taken the focus; keys must not go to it.
         self.refocus()?;
+        if !asked && self.other_window() {
+            (log.notes).push(format!(
+                "Not run: {} (another window came to the front; look again)",
+                shown(what)
+            ));
+            log.skip = true;
+            return Ok(false);
+        }
         Ok(true)
+    }
+
+    /// A line about a text that was read in the picture: a click there is all that can be done with it.
+    fn on_words(&self, c: &Command) -> Option<Result<Command, String>> {
+        if !c.verb.starts_with("el_") {
+            return None;
+        }
+        let mut found = self.look.elements.iter().filter(|e| e.role == WORDS_ROLE);
+        let e = found.find(|e| e.n.is_some_and(|n| i64::from(n) == c.int("el")))?;
+        if c.verb == "el_type" {
+            return Some(Err("that is only text in the picture: press it, look, then type".into()));
+        }
+        let [w, h] = self.look.size.map(i64::from);
+        let line = format!("click {} {}", e.x + e.w / 2, e.y + e.h / 2);
+        match parse_line(&line, Some(w), Some(h), c.index, None, true) {
+            Some(Parsed::Command(click)) => Some(Ok(click)),
+            _ => Some(Err("it is outside the picture".into())),
+        }
     }
 
     fn parsed(&mut self, p: Parsed, log: &mut TurnLog) -> Result<(), String> {
@@ -1014,7 +1097,15 @@ impl<U: Ui> Engine<U> {
             return Ok(());
         }
         let c = match p {
-            Parsed::Command(c) => c,
+            Parsed::Command(c) => match self.on_words(&c) {
+                None => c,
+                Some(Ok(click)) => click,
+                Some(Err(why)) => {
+                    log.notes.push(format!("Not run: {} ({why})", shown(&c.raw)));
+                    log.skip = true;
+                    return Ok(());
+                }
+            },
             Parsed::Rejected(r) => {
                 // Mostly the end of the reply was cut off at the model's limit.
                 let advice = if r.reason.contains("unterminated") {
@@ -1133,7 +1224,14 @@ impl<U: Ui> Engine<U> {
             return Ok(());
         }
         let mut confirmed = false;
-        match self.floor.check(c, &self.look.elements) {
+        let unasked = self.floor.unasked(&self.said, c, &self.look.elements);
+        let asked = unasked.is_none();
+        let verdict = match (self.floor.check(c, &self.look.elements), unasked) {
+            (Verdict::Deny(why), _) => Verdict::Deny(why),
+            (_, Some(why)) => Verdict::Ask { why, unknown: false },
+            (v, None) => v,
+        };
+        match verdict {
             Verdict::Allow => {}
             Verdict::Deny(why) => {
                 self.ui.line(format!("  refused: {} ({why})", shown(&c.raw)));
@@ -1145,7 +1243,7 @@ impl<U: Ui> Engine<U> {
             // A dry run touches nothing, so there is nothing to approve.
             Verdict::Ask { unknown, .. } if self.mode == Mode::DryRun || (unknown && self.allow_unnamed) => {}
             Verdict::Ask { why, unknown } => {
-                if !self.allowed(&c.raw, &why, unknown, log)? {
+                if !self.allowed(&c.raw, &why, unknown, asked, log)? {
                     return Ok(());
                 }
                 confirmed = true;
@@ -1202,7 +1300,7 @@ impl<U: Ui> Engine<U> {
         // The client could not rule out a password field, as in a window that
         // does not show its controls. It wants a yes on this very line.
         if !confirmed && matches!(&result, Err(e) if e == SECURE_FIELD) {
-            if !self.allowed(&c.raw, "may type into a password field", false, log)? {
+            if !self.allowed(&c.raw, "may type into a password field", false, true, log)? {
                 return Ok(());
             }
             let Some(again) = self.post(c, true, log)? else {
@@ -1235,6 +1333,7 @@ impl<U: Ui> Engine<U> {
             }
         }
         log.ran += 1;
+        log.clicked |= matches!(c.verb.as_str(), "click" | "double" | "el_press" | "press");
         if matches!(c.verb.as_str(), "click" | "el_press") {
             let what = self
                 .look

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Word};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -29,6 +29,8 @@ pub struct FakeCapture {
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     /// What each grab blacked out (`CapturePlan::hidden_after_grab`).
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    /// What can be read in the picture.
+    pub words: Rc<RefCell<Vec<Word>>>,
 }
 
 impl FakeCapture {
@@ -48,6 +50,7 @@ impl FakeCapture {
             plans: Rc::default(),
             opens_during_grab: Rc::default(),
             hidden: Rc::default(),
+            words: Rc::default(),
         }
     }
 }
@@ -75,6 +78,9 @@ impl Capture for FakeCapture {
     }
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
         self.password_managers.borrow().clone()
+    }
+    fn words(&mut self, _: u32, _: &CapturePlan) -> Vec<Word> {
+        self.words.borrow().clone()
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
@@ -220,6 +226,7 @@ pub struct FakeHandles {
     pub plans: Rc<RefCell<Vec<CapturePlan>>>,
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    pub words: Rc<RefCell<Vec<Word>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -253,6 +260,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         plans: capture.plans.clone(),
         opens_during_grab: capture.opens_during_grab.clone(),
         hidden: capture.hidden.clone(),
+        words: capture.words.clone(),
     };
     (
         Backends {

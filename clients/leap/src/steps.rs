@@ -81,6 +81,36 @@ pub fn single(said: &str) -> bool {
                 .contains(['.', '!', '?', ',', ';']))
 }
 
+/// `new`, said just after `before`, is still the same request: people pause in the middle of a sentence.
+pub fn goes_on(before: &str, new: &str) -> bool {
+    let first = |text: &str| plain(text).split(' ').next().unwrap_or("").to_string();
+    let last = plain(before).rsplit(' ').next().unwrap_or("").to_string();
+    [
+        "and", "then", "also", "or", "but", "with", "to", "for", "in", "on", "into", "at", "from", "of", "after",
+        "until", "so", "because", "which", "that", "no", "actually", "sorry",
+    ]
+    .contains(&first(new).as_str())
+        || [
+            "and", "then", "the", "a", "an", "to", "with", "or", "in", "on", "my", "of", "for", "from",
+        ]
+        .contains(&last.as_str())
+}
+
+/// A name in what was said that no step has: the model left something out.
+pub fn lost(said: &str, steps: &[String]) -> bool {
+    let steps = plain(&steps.join(" "));
+    let mut begins = true;
+    said.split_whitespace().any(|w| {
+        let first = std::mem::replace(&mut begins, w.ends_with(['.', '!', '?']));
+        let word = w.trim_matches(|c: char| !c.is_alphanumeric());
+        !first
+            && word.len() > 2
+            && word.starts_with(char::is_uppercase)
+            && !w.contains(['\'', '\u{2019}'])
+            && !steps.contains(&plain(word))
+    })
+}
+
 /// The steps of one thing somebody is saying.
 #[derive(Default)]
 pub struct Steps {
@@ -90,6 +120,11 @@ pub struct Steps {
 impl Steps {
     pub fn any(&self) -> bool {
         !self.started.is_empty()
+    }
+
+    /// This started without the model.
+    pub fn begun(&mut self, step: &str) {
+        self.started.push(step.into());
     }
 
     pub fn question(&self, said: &str, over: bool) -> String {
@@ -134,10 +169,12 @@ impl Steps {
     }
 }
 
+pub(crate) const OTHERS: &str = ". The other steps are done separately, before and after";
+
 /// One step for the planner that drives, with what it is a part of.
 pub fn part(step: &str, said: &str) -> String {
     format!(
-        "{}\nThis is one step of what the user said: {}. The other steps are done separately, before and after \
+        "{}\nThis is one step of what the user said: {}{OTHERS} \
          this one: do only this step, then write done.",
         json!(step),
         json!(said)
@@ -217,6 +254,33 @@ mod tests {
                 assert!(text.contains(word));
             }
         }
+    }
+
+    /// Logged: one sentence with two pauses came as three requests, and the last had no place left in it.
+    #[test]
+    fn a_sentence_goes_on_after_a_pause() {
+        for (before, new) in [
+            ("Open Chrome.", "And put it on the right."),
+            ("Go to the computers", "on the right hand side"),
+            ("Click connect where it says the", "Living room."),
+            ("Open Word.", "No, Excel."),
+        ] {
+            assert!(goes_on(before, new), "{before} / {new}");
+        }
+        assert!(!goes_on("Open Chrome.", "Close Word."));
+        assert!(!goes_on("Open Chrome.", "What time is it?"));
+    }
+
+    #[test]
+    fn a_name_the_steps_lost_is_noticed() {
+        let steps = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let said = "Open Chrome and use Work Profile. Then go to Gmail.";
+        assert!(lost(said, &steps(&["open Chrome", "go to Gmail"])));
+        assert!(!lost(
+            said,
+            &steps(&["open Chrome with the work profile", "go to Gmail"])
+        ));
+        assert!(!lost("Please open it. I'll wait, I think.", &steps(&["open it"])));
     }
 
     #[test]

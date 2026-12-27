@@ -29,6 +29,9 @@ pub struct Pixels {
 /// as web pages do on Linux. In drive mode it is focused and typed into instead.
 pub const NOT_TAKEN: &str = "bad_command: the field did not take the text";
 
+/// A text read in a picture, with its `[x, y, w, h]`.
+pub type Word = (String, [f64; 4]);
+
 pub trait Capture {
     /// Re-read the display layout before bounds are used for a frame
     /// (#748). Default: no-op for backends that already read live
@@ -60,6 +63,11 @@ pub trait Capture {
     /// The same as a full screen `grab`, not scaled and not encoded: for looking many times a second.
     fn pixels(&mut self, _display: u32, _plan: &CapturePlan) -> Result<Pixels, String> {
         Err("this system cannot look fast enough".into())
+    }
+    /// The words in what a full screen `grab` of `plan` shows, read on this computer: each piece of a line with its
+    /// `[x, y, w, h]` in global points. Default: none, for a system without a reader.
+    fn words(&mut self, _display: u32, _plan: &CapturePlan) -> Vec<Word> {
+        Vec::new()
     }
 }
 

@@ -92,6 +92,18 @@ fn display_of(b: &Backends, target: TargetBinding) -> Result<u32, String> {
         .ok_or_else(|| "no display".into())
 }
 
+/// Make what the first request needs now. On the thread that calls `run`.
+pub fn warm() {
+    #[cfg(windows)]
+    let _ = leap_windows::win::backends(None, false);
+}
+
+/// No request waits: stop capturing. On the thread that calls `run`.
+pub fn rest() {
+    #[cfg(windows)]
+    leap_windows::win::rest();
+}
+
 /// On Windows, `win::init` must have run on this thread. Ok and Err are both
 /// for the user to read. `note` gets the client's own remarks.
 pub fn run(
@@ -183,7 +195,7 @@ pub fn run(
                 }
                 // One failed capture is not the end: the engine asks again
                 // or says there is no picture.
-                if let Err(e) = client.capture_once() {
+                if let Err(e) = client.capture(shared.controls.load(Ordering::Relaxed)) {
                     note(format!("capture: {e}"));
                 }
                 shared.sent.store(true, Ordering::Release);

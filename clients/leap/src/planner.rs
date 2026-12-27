@@ -58,7 +58,7 @@ Reply with command lines ONLY: one per line, no prose, no numbering, no markdown
 open "app name"           start an installed app; you see its window next
 window W1 front           also: maximize, minimize, restore, close, left, right, top, bottom (halves), center
 window W1 move X Y        its top-left corner; also: window W1 size W H, window W1 display N
-press #N                  press control N from the list (best for buttons, links, menus, tabs)
+press #N                  press control N from the list (best for buttons, links, menus, tabs); "words" were read in the picture, press clicks on them
 type #N "text"            add text to field N from the list (best for text)
 click X Y [left|right]    double X Y    move X Y
 drag X1 Y1 X2 Y2          scroll X Y DX DY      (DY > 0 scrolls down)
@@ -214,6 +214,12 @@ pub fn in_conversation<'a>(recent: impl IntoIterator<Item = &'a (String, String)
         return task.into();
     }
     format!("{task}\n{BEFORE}{before}")
+}
+
+/// Only what the user said, of a task as `in_conversation` and `steps::part` write it.
+pub fn users_words(task: &str) -> &str {
+    let said = task.split(BEFORE).next().unwrap_or("");
+    said.split(crate::steps::OTHERS).next().unwrap_or("")
 }
 
 const BEFORE: &str =

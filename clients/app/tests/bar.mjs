@@ -136,5 +136,16 @@ b = await bar("aloud");
 await b.send("voice", { update: true });
 assert.ok(b.calls.some((c) => c[0] === "check_updates"), "asked for by voice");
 assert.equal(b.el("update").disabled, false, "and it can be asked for again");
+
+b = await bar("aloud");
+await b.send("begin", "x");
+await b.send("ask", "Leap wants to send something. Yes or no?");
+assert.equal(b.el("question").hidden, false, "a question shows");
+assert.match(b.spoken.at(-1), /Yes or no/);
+b.el("yea").onclick();
+await tick();
+assert.deepEqual({ ...b.told("reply") }, { yes: true });
+await b.send("asked", null);
+assert.equal(b.el("question").hidden, true, "and goes when it is answered");
 console.log("the bar is right");
 process.exit(0);

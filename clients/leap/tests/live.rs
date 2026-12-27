@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use leap_core::protocol::Mode;
-use plexar_leap::desktop::{Desktop, View, WinDesktop};
+use plexar_leap::desktop::{Desktop, Do, View, WinDesktop};
 use plexar_leap::engine::{Answer, Question, Ui};
 use plexar_leap::planner::{OnText, Planner};
 use plexar_leap::run::{Job, run};
@@ -383,4 +383,57 @@ fn a_stop_ends_the_coding_agent() {
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert_eq!(std::fs::read_to_string(&mark).unwrap(), at, "it still runs");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Looks only: nothing is clicked. Start `leap-fixture` first; it has almost no controls, as a remote desktop has.
+#[test]
+#[ignore = "uses the real desktop, with leap-fixture in front"]
+fn an_app_without_controls_is_seen_alone() {
+    struct Look(Vec<String>);
+    impl Planner for Look {
+        fn name(&self) -> String {
+            "script".into()
+        }
+        fn recipient(&self) -> Option<String> {
+            None
+        }
+        fn plan(&mut self, _: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
+            let ours = text.contains("Plexar Leap Fixture") && text.contains("It shows only the app in front");
+            self.0 = (text.lines().filter(|l| ours && l.starts_with('#')))
+                .map(String::from)
+                .collect();
+            println!("alone: {}", text.contains("It shows only"));
+            on_text("done \"looked\"\n");
+            Ok(())
+        }
+    }
+    leap_windows::win::init().unwrap();
+    let job = Job {
+        mode: Mode::DryRun,
+        app: None,
+        fake: false,
+    };
+    let mut desktop = WinDesktop::default();
+    let open = desktop.windows(View::default());
+    let ours = open
+        .iter()
+        .find(|w| w.title == "Plexar Leap Fixture")
+        .expect("start leap-fixture");
+    desktop
+        .window(
+            &ours.id.clone(),
+            &Do::Front,
+            View {
+                display: 1,
+                region: None,
+            },
+        )
+        .unwrap();
+    let mut look = Look(Vec::new());
+    let done = run(&job, &mut look, Yes, "look", &Arc::default(), &mut |n| println!("{n}"));
+    println!("{done:?}\n{}", look.0.join("\n"));
+    assert!(
+        look.0.iter().any(|l| l.contains(" words ")),
+        "is leap-fixture in front?"
+    );
 }

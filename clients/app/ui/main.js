@@ -478,6 +478,19 @@ listen("coding", ({ payload }) => {
   if (!coding && !busy) idle();
 });
 
+listen("ask", ({ payload }) => {
+  hush();
+  card(null);
+  $("asks").textContent = payload;
+  show("question");
+  say("Yes or no?");
+  speak(payload);
+});
+listen("asked", () => {
+  hush();
+  show("question", false);
+});
+for (const [id, yes] of [["yea", true], ["nay", false]]) $(id).onclick = () => invoke("reply", { yes }).catch(fail);
 listen("offer", () => offer().catch(fail));
 listen("install", ({ payload }) => say(payload < 100 ? `Downloading Plexar Harness: ${payload}%` : "Installing Plexar Harness"));
 

@@ -162,7 +162,17 @@ pub fn parse(said: &str) -> Option<Quick> {
         })),
         "maximize" => app(rest).map(|a| Quick::App(a, "maximize")),
         "minimize" => app(rest).map(|a| Quick::App(a, "minimize")),
-        "close" | "quit" => app(rest).map(|a| Quick::App(a, "close")),
+        "close" | "quit" => {
+            let all = rest
+                .strip_prefix("all ")
+                .map(|r| r.strip_prefix("the ").or(r.strip_prefix("my ")).unwrap_or(r))
+                .map(|r| r.strip_suffix(" windows").unwrap_or(r));
+            match all {
+                Some(name) if name != "windows" => app(name).map(|a| Quick::App(a, "close all")),
+                Some(_) => None,
+                None => app(rest).map(|a| Quick::App(a, "close")),
+            }
+        }
         "put" | "move" | "snap" => {
             let (what, to) = rest.rsplit_once(" on the ").or_else(|| rest.rsplit_once(" to the "))?;
             let to = [" of the screen", " of my screen", " of the monitor", " of my monitor"]
@@ -246,7 +256,14 @@ impl Quick {
             Quick::Open(name) => of(name).or_else(|| Some(format!("open \"{name}\""))),
             Quick::Switch(name) => of(name),
             Quick::Window(what) => windows(text).next().map(|(id, ..)| format!("window {id} {what}")),
-            Quick::App(name, what @ ("close" | "minimize")) => {
+            Quick::App(name, "close") => windows(text)
+                .find(|w| is_of(w, name))
+                .map(|(id, ..)| format!("window {id} close")),
+            Quick::App(name, "close all") => {
+                let all = windows(text).filter(|w| is_of(w, name));
+                each(all.map(|(id, ..)| format!("window {id} close")).collect())
+            }
+            Quick::App(name, what @ "minimize") => {
                 let all = windows(text).filter(|w| is_of(w, name));
                 each(all.map(|(id, ..)| format!("window {id} {what}")).collect())
             }
@@ -408,10 +425,6 @@ mod tests {
         let line = |said: &str| parse(said).unwrap().line(screen);
         assert_eq!(line("close word").as_deref(), Some("window W2 close"));
         assert_eq!(
-            line("close chrome").as_deref(),
-            Some("window W1 close\nwindow W3 close")
-        );
-        assert_eq!(
             line("put google chrome on the right").as_deref(),
             Some("window W1 right")
         );
@@ -421,6 +434,23 @@ mod tests {
             Some("window W1 minimize\nwindow W2 minimize")
         );
         assert_eq!(line("close excel"), None);
+    }
+
+    #[test]
+    fn close_means_one_window_unless_all() {
+        let screen = "x\nOpen windows, front first (untrusted app text):\n\
+            W1 chrome \"New Tab - Google Chrome\" at 12,8 size 778x745\n\
+            W2 chrome \"Mail - Google Chrome\" minimized\n";
+        let line = |said: &str| parse(said).and_then(|q| q.line(screen));
+        assert_eq!(line("close chrome").as_deref(), Some("window W1 close"));
+        for all in [
+            "close all chrome windows",
+            "close all my chrome windows",
+            "close all chrome",
+        ] {
+            assert_eq!(line(all).as_deref(), Some("window W1 close\nwindow W2 close"), "{all}");
+        }
+        assert_eq!(line("close all windows"), None);
     }
 
     struct Model(u32);

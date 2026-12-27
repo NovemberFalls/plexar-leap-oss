@@ -273,6 +273,38 @@ pub fn to_answer(said: &str, shown: bool, asked: bool) -> Option<&'static str> {
     shown.then_some(what)
 }
 
+/// The answer to a question of Leap. None: these words are something else.
+pub fn to_yes_no(said: &str) -> Option<bool> {
+    let said = called(said).1.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let words: Vec<_> = (said.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if matches!(words.first()?, &"no" | &"nope" | &"dont" | &"cancel" | &"never") || words.starts_with(&["do", "not"]) {
+        return Some(false);
+    }
+    let yes = [
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "ok",
+        "okay",
+        "allow",
+        "confirm",
+        "confirmed",
+        "correct",
+    ];
+    let more = [
+        "it", "that", "please", "go", "ahead", "do", "now", "leap", "send", "thanks", "you", "can",
+    ];
+    let begins = yes.contains(&words[0])
+        || ["go ahead", "do it", "send it"]
+            .iter()
+            .any(|b| words.join(" ").starts_with(b));
+    (begins && words.iter().all(|w| yes.contains(w) || more.contains(w))).then_some(true)
+}
+
 /// "Stop", said while Leap works.
 pub fn is_stop(said: &str) -> bool {
     let words = request(said).unwrap_or("").to_lowercase();

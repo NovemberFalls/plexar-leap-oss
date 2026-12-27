@@ -1,5 +1,5 @@
 //! What people say to an answer that Leap shows, and what is for the computer instead.
-use plexar_leap::voice::{is_update, to_answer};
+use plexar_leap::voice::{is_update, to_answer, to_yes_no};
 
 #[test]
 fn what_is_said_to_a_shown_answer_is_for_the_answer() {
@@ -46,6 +46,40 @@ fn a_request_stays_a_request() {
         "",
     ] {
         assert_eq!(to_answer(said, true, false), None, "{said}");
+    }
+}
+
+#[test]
+fn yes_and_no_are_answers() {
+    for said in [
+        "Yes.",
+        "Leap, yes please",
+        "Yeah, go ahead",
+        "Okay",
+        "Do it.",
+        "Yes, send it",
+    ] {
+        assert_eq!(to_yes_no(said), Some(true), "{said}");
+    }
+    for said in [
+        "No.",
+        "Leap, no",
+        "Don\u{2019}t",
+        "No, wait for Bob",
+        "Do not send it",
+        "cancel that",
+    ] {
+        assert_eq!(to_yes_no(said), Some(false), "{said}");
+    }
+    for said in [
+        "",
+        "Open Chrome",
+        "Yes, but change the date first",
+        "Send it to Bob",
+        "yesterday",
+        "you can go",
+    ] {
+        assert_eq!(to_yes_no(said), None, "{said}");
     }
 }
 

@@ -6,6 +6,7 @@ pub mod capture;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod ocr;
 pub mod probe;
 
 use leap_core::backend::Backends;
@@ -45,6 +46,11 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
+/// Between requests: nothing is captured any more.
+pub fn rest() {
+    capture::rest();
+}
+
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),

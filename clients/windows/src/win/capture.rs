@@ -46,6 +46,24 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
 }
 
+type Kept = (D3d, Jpeg, HashMap<isize, Stream>);
+
+thread_local! {
+    /// Making the device takes a third of a second, and the first picture of a screen a fifth: the next request on this
+    /// thread goes on with these.
+    static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Nothing to do for now: stop capturing, which also takes away the border Windows draws.
+pub fn rest() {
+    KEPT.with_borrow_mut(|k| {
+        if let Some((_, _, streams)) = k {
+            streams.clear();
+        }
+    });
+}
+
+#[derive(Clone)]
 struct D3d {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -129,6 +147,8 @@ impl D3d {
 /// One open capture: an item (monitor or window), its frame pool and session,
 /// and the last frame (Windows only sends a frame when something changed).
 struct Stream {
+    /// The handle of the monitor it shows; 0 for a window.
+    monitor: isize,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
@@ -138,13 +158,14 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
+    fn open(d3d: &D3d, item: GraphicsCaptureItem, monitor: isize) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
         let pool =
             Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
+            monitor,
             pool,
             session,
             size,
@@ -165,10 +186,20 @@ impl Stream {
             };
         loop {
             let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
-                if let Some(old) = newest.replace(f) {
-                    let _ = old.Close();
+            let mut drain = || {
+                let mut count = 0;
+                while let Ok(f) = self.pool.TryGetNextFrame() {
+                    count += 1;
+                    if let Some(old) = newest.replace(f) {
+                        let _ = old.Close();
+                    }
                 }
+                count
+            };
+            // Both buffers were full: they hold old pictures, and what came after waits for room.
+            if drain() >= 2 {
+                std::thread::sleep(Duration::from_millis(35));
+                drain();
             }
             if let Some(f) = newest {
                 let content = f.ContentSize().map_err(err("content size"))?;
@@ -261,6 +292,17 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// A picture failed: the next request starts afresh.
+    broken: bool,
+}
+
+impl Drop for WinCapture {
+    fn drop(&mut self) {
+        let streams = std::mem::take(&mut self.streams);
+        if !self.broken {
+            KEPT.set(Some((self.d3d.clone(), self.jpeg.clone(), streams)));
+        }
+    }
 }
 
 impl WinCapture {
@@ -279,12 +321,26 @@ impl WinCapture {
         if monitors.is_empty() {
             return Err("capture: no monitor".into());
         }
+        // SAFETY: a plain query. A driver update or a changed graphics card ends the device.
+        let kept = KEPT
+            .take()
+            .filter(|k| unsafe { k.0.device.GetDeviceRemovedReason() }.is_ok());
+        let (d3d, jpeg, mut streams) = match kept {
+            Some(kept) => kept,
+            None => (D3d::new()?, Jpeg::new()?, HashMap::new()),
+        };
+        // A display can have changed since; windows are opened again when they are needed.
+        streams.retain(|key, s: &mut Stream| {
+            let monitor = monitors.get((-key - 1).max(-1) as usize);
+            monitor.is_some_and(|m| m.handle.0 as isize == s.monitor)
+        });
         Ok(WinCapture {
-            d3d: D3d::new()?,
-            jpeg: Jpeg::new()?,
+            d3d,
+            jpeg,
             monitors,
-            streams: HashMap::new(),
+            streams,
             target,
+            broken: false,
         })
     }
 
@@ -321,7 +377,8 @@ impl WinCapture {
             // SAFETY: a monitor handle from EnumDisplayMonitors.
             let item: GraphicsCaptureItem =
                 unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
-            self.streams.insert(key, Stream::open(&self.d3d, item)?);
+            self.streams
+                .insert(key, Stream::open(&self.d3d, item, m.handle.0 as isize)?);
         }
         let d3d = &self.d3d;
         let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
@@ -333,7 +390,7 @@ impl WinCapture {
             // SAFETY: a top-level window handle of the bound target, checked by the caller.
             let item: GraphicsCaptureItem =
                 unsafe { Self::interop()?.CreateForWindow(probe::hwnd(hwnd)) }.map_err(err("window item"))?;
-            self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
+            self.streams.insert(hwnd, Stream::open(&self.d3d, item, 0)?);
         }
         let d3d = &self.d3d;
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
@@ -395,6 +452,45 @@ impl Capture for WinCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let done = self.take(display, plan);
+        self.broken |= done.is_err();
+        done
+    }
+
+    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<Pixels, String> {
+        let (img, rect) = self.monitor_stream(display)?;
+        let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+        let hide = plan.hidden_after_grab(probe::password_manager_windows);
+        black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
+        Ok(Pixels {
+            width: img.width,
+            height: img.height,
+            depth: 4,
+            data: img.data,
+        })
+    }
+
+    fn words(&mut self, display: u32, plan: &CapturePlan) -> Vec<(String, [f64; 4])> {
+        if plan.keep.is_some() {
+            return Vec::new();
+        }
+        let read = self
+            .pixels(display, plan)
+            .and_then(|p| super::ocr::read(p.width, p.height, &p.data));
+        let at = |[x, y, w, h]: [f64; 4]| [plan.region[0] + x, plan.region[1] + y, w, h];
+        // Without a reader for the user's language the picture has to do.
+        (read.unwrap_or_default().into_iter())
+            .map(|(text, r)| (text, at(r)))
+            .collect()
+    }
+
+    fn password_manager_windows(&self) -> Vec<[f64; 4]> {
+        probe::password_manager_windows()
+    }
+}
+
+impl WinCapture {
+    fn take(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
@@ -463,22 +559,5 @@ impl Capture for WinCapture {
         let hide = plan.hidden_after_grab(probe::password_manager_windows);
         black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
         self.encode(img, Some(target))
-    }
-
-    fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<Pixels, String> {
-        let (img, rect) = self.monitor_stream(display)?;
-        let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-        let hide = plan.hidden_after_grab(probe::password_manager_windows);
-        black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
-        Ok(Pixels {
-            width: img.width,
-            height: img.height,
-            depth: 4,
-            data: img.data,
-        })
-    }
-
-    fn password_manager_windows(&self) -> Vec<[f64; 4]> {
-        probe::password_manager_windows()
     }
 }

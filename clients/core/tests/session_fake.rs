@@ -61,7 +61,6 @@ fn session_with(
     tweak: impl FnOnce(&mut ClientConfig),
 ) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
-    let (backends, handles) = fakes::backends(private.then_some(APP));
     let mut cfg = ClientConfig::new("plexar-leap-test/0.1");
     cfg.mode = mode;
     if private {
@@ -72,6 +71,7 @@ fn session_with(
         };
     }
     tweak(&mut cfg);
+    let (backends, handles) = fakes::backends((private || cfg.focus.is_some()).then_some(APP));
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "plexar-leap/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
@@ -124,6 +124,36 @@ fn password_manager_windows_are_hidden_from_every_frame_unless_turned_off() {
         h.hidden.borrow().last().unwrap().is_empty(),
         "turned off: nothing read after the grab either"
     );
+}
+
+#[test]
+fn an_app_without_controls_gets_its_own_picture_and_its_words() {
+    let (mut c, mut brain, h) = session_with(Mode::DryRun, false, |cfg| cfg.focus = Some(APP));
+    let window = [100.0, 100.0, 800.0, 500.0];
+    *h.tree.borrow_mut() = vec![button("Close", [600, 0, 20, 20], true)];
+    (h.words.borrow_mut()).push(("Connect".into(), [164.0, 140.0, 64.0, 20.0]));
+    let look = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture(true).unwrap());
+        brain.expect("media");
+        (brain.expect("media.frame.meta"), brain.expect("ax.elements"))
+    };
+    for _ in 0..2 {
+        let (meta, table) = look(&mut c, &mut brain);
+        assert_eq!(meta["region"], json!(window));
+        if table["unchanged"] != json!(true) {
+            let words = &table["elements"][1];
+            assert_eq!((&words["role"], &words["title"]), (&json!("words"), &json!("Connect")));
+            let scale = meta["width"].as_f64().unwrap() / 800.0;
+            assert_eq!(words["x"].as_f64().unwrap(), (64.0 * scale).round());
+        }
+    }
+    // An app that shows its controls gets the whole display again, and nothing is read in the picture.
+    *h.tree.borrow_mut() = (0..9)
+        .map(|i| button(&format!("B{i}"), [i * 30, 0, 20, 20], true))
+        .collect();
+    let (meta, table) = look(&mut c, &mut brain);
+    assert!(meta["region"].is_null());
+    assert_eq!(table["elements"].as_array().unwrap().len(), 9);
 }
 
 #[test]

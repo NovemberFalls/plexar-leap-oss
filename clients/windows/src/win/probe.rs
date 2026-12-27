@@ -12,9 +12,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -170,6 +170,17 @@ pub fn owner_of(h: HWND) -> (u32, isize) {
 /// of the Store frame class (an image path read per frame, not per window).
 fn frame_host(pid: u32, class: &str) -> bool {
     class == winlist::FRAME_HOST_CLASS && image_path(pid).is_some_and(|p| winlist::is_frame_host_image(&p))
+}
+
+/// For `winlist::with_front`: the window, its root owner, and whether it has a title bar.
+pub fn family(raw: isize) -> (isize, isize, bool) {
+    let h = hwnd(raw);
+    // SAFETY: read-only queries on a window handle; a stale handle fails harmlessly.
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        let captioned = style & WS_CAPTION.0 == WS_CAPTION.0;
+        (raw, GetAncestor(h, GA_ROOTOWNER).0 as isize, captioned)
+    }
 }
 
 fn raw_window(h: HWND) -> RawWindow {

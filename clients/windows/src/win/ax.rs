@@ -88,6 +88,19 @@ unsafe fn cached_int(e: &IUIAutomationElement, id: i32, default: i32) -> i32 {
 /// Chromium builds a page's controls only once somebody asks for them: reads to wait for the first time.
 const PAGE_WAITS: u32 = 6;
 
+thread_local! {
+    /// For the next request on this thread: making these takes a while, and a page read before is not waited for again.
+    static KEPT: std::cell::RefCell<Option<(IUIAutomation, IUIAutomationCacheRequest, HashSet<isize>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl Drop for WinAx {
+    fn drop(&mut self) {
+        let woken = std::mem::take(&mut self.woken);
+        KEPT.set(Some((self.uia.clone(), self.cache.clone(), woken)));
+    }
+}
+
 pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
@@ -102,6 +115,16 @@ pub struct WinAx {
 
 impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
+        if let Some((uia, cache, woken)) = KEPT.take() {
+            return Ok(WinAx {
+                background,
+                uia,
+                cache,
+                store: Vec::new(),
+                last: Vec::new(),
+                woken,
+            });
+        }
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
             let uia: IUIAutomation =
@@ -331,7 +354,8 @@ impl Accessibility for WinAx {
             .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
-        'windows: for hwnd in winlist::ax_windows(&classes) {
+        let family: Vec<_> = (winlist::ax_windows(&classes).into_iter()).map(probe::family).collect();
+        'windows: for hwnd in winlist::with_front(&family) {
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));

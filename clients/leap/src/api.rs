@@ -212,22 +212,26 @@ impl Api {
         let base = self.base.clone();
         let (tx, rx) = channel::<Result<String, String>>();
         std::thread::spawn(move || {
-            let (to, req) = if kind == Kind::Anthropic {
-                let to = format!("{base}/messages");
-                let req = http
-                    .post(&to)
-                    .header("x-api-key", key)
-                    .header("anthropic-version", ANTHROPIC_VERSION);
-                (to, req)
-            } else {
-                let to = format!("{base}/chat/completions");
-                let req = http.post(&to).header("Authorization", format!("Bearer {key}"));
-                (to, req)
+            let to = match kind {
+                Kind::Anthropic => format!("{base}/messages"),
+                _ => format!("{base}/chat/completions"),
             };
-            let body = match checked(
-                &to,
-                req.header("Content-Type", "application/json").send(body.to_string()),
-            ) {
+            let send = || {
+                let req = http.post(&to).header("Content-Type", "application/json");
+                let req = if kind == Kind::Anthropic {
+                    req.header("x-api-key", &key)
+                        .header("anthropic-version", ANTHROPIC_VERSION)
+                } else {
+                    req.header("Authorization", format!("Bearer {key}"))
+                };
+                req.send(body.to_string())
+            };
+            let mut sent = send();
+            if away(&sent) {
+                std::thread::sleep(Duration::from_millis(500));
+                sent = send();
+            }
+            let body = match checked(&to, sent) {
                 Ok(r) => r.into_body(),
                 Err(e) => {
                     let _ = tx.send(Err(e));
@@ -268,6 +272,15 @@ impl Api {
             return Err("the model gave an empty reply".into());
         }
         Ok(Some(reply))
+    }
+}
+
+/// The server is restarting or busy, or the network changed: worth one more try, because nothing was answered yet.
+fn away(sent: &Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> bool {
+    match sent {
+        Ok(r) => matches!(r.status().as_u16(), 429 | 502..=504),
+        Err(ureq::Error::Timeout(_)) => false, // that took long enough
+        Err(_) => true,
     }
 }
 
@@ -533,6 +546,36 @@ mod planner_tests {
                 "{sent}"
             );
             assert_eq!(p.history.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_away_for_a_moment_gets_a_second_try() {
+        use std::io::{Read, Write};
+        let good = "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"ok\\\"\"}}]}\n\n";
+        for (first, tries) in [("503 Service Unavailable", 2), ("400 Bad Request", 1)] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}/v1", l.local_addr().unwrap());
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = count.clone();
+            std::thread::spawn(move || {
+                for s in l.incoming() {
+                    let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut s = s.unwrap();
+                    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+                    let _ = s.read_to_end(&mut Vec::new());
+                    let (status, body) = if n == 0 { (first, "{}") } else { ("200 OK", good) };
+                    let n = body.len();
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status}\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                }
+            });
+            let mut p = Api::new(Kind::Plexar, &base, "k".into(), "m").unwrap();
+            let done = p.plan(b"x", "look", &mut |_| true);
+            assert_eq!(done.is_ok(), tries == 2, "{done:?}");
+            assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), tries);
         }
     }
 

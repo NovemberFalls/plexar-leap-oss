@@ -33,6 +33,14 @@
         </div>
       </section>
 
+      <section id="question" class="card" role="alertdialog" aria-label="Leap asks first" aria-describedby="asks" hidden>
+        <p id="asks" role="alert"></p>
+        <div class="row">
+          <button id="nay">No</button>
+          <button id="yea" class="solid">Yes</button>
+        </div>
+      </section>
+
       <section id="offer" class="card" aria-label="Coding agent" hidden>
         <p>To make things, Leap needs a coding agent. Plexar Harness is one: it works with your Plexar key and only changes files in the folder of the job.</p>
         <p class="small">A download of about 140 MB. If you prefer Codex or Claude Code, install that and ask again.</p>
@@ -86,7 +94,7 @@
           <dt>Make</dt>
           <dd>&ldquo;Build me a snake game&rdquo;, &ldquo;make a case for my phone&rdquo;: a coding agent makes it on its own in a new folder in Documents, Leap.</dd>
           <dt>Stop</dt>
-          <dd>Leap acts without asking. Press Esc twice, click Stop, or say &ldquo;stop&rdquo; with Always listen on.</dd>
+          <dd>Leap does what you ask at once. Before it sends, deletes, pays or runs something you did not ask for, it waits for your &ldquo;yes&rdquo;. Press Esc twice, click Stop, or say &ldquo;stop&rdquo; with Always listen on.</dd>
           <dt>Teach</dt>
           <dd>For an unusual app, write its shortcuts in Settings, App notes. Leap reads them while that app is in front.</dd>
           <dt>Mistakes</dt>
