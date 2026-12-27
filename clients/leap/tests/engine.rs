@@ -225,6 +225,7 @@ struct Desk(Arc<Mutex<Vec<String>>>);
 
 impl Desktop for Desk {
     fn windows(&mut self, _: View) -> Vec<Win> {
+        self.0.lock().unwrap().push("look".into());
         let win = |id: &str, display| Win {
             id: id.into(),
             app: "notes".into(),
@@ -292,7 +293,7 @@ fn desk(turns: &[&'static str], answer: Answer) -> (Ran, Vec<String>) {
     let did = Arc::new(Mutex::new(Vec::new()));
     let r = run_on(Mode::Drive, turns, answer, Some(Box::new(Desk(did.clone()))));
     let mut did = did.lock().unwrap().clone();
-    did.retain(|d| d != "front");
+    did.retain(|d| d != "front" && d != "look");
     (r, did)
 }
 
@@ -548,6 +549,36 @@ fn a_drawing_goes_out_as_held_strokes() {
     assert!(did.contains(&"point 0.08".to_string()), "{did:?}");
     let (r, _) = desk(&["stroke 100 100 1270 100\n", "done \"ok\"\n"], Answer::Yes);
     assert!(r.prompts[1].contains("Leap's own window"));
+}
+
+#[test]
+fn a_quick_command_that_worked_needs_no_second_look() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let turns = ["said: put notes on the left"];
+    let r = run_on(Mode::Drive, &turns, Answer::Yes, Some(Box::new(Desk(did.clone()))));
+    assert_eq!(r.outcome, Ok("done: OK".into()));
+    assert!(r.prompts.is_empty(), "{:?}", r.prompts);
+    let did = did.lock().unwrap();
+    assert!(did.last().is_some_and(|d| d.starts_with("W1 ")), "{did:?}");
+}
+
+/// A window line says itself whether it worked. All else that changes the screen has to be seen first.
+#[test]
+fn done_counts_right_after_a_window_moved() {
+    let (r, _) = desk(
+        &["window W1 left\nwindow W2 right\ndone \"side by side\"\n"],
+        Answer::Yes,
+    );
+    assert_eq!(r.outcome, Ok("done: side by side".into()));
+    assert_eq!(r.prompts.len(), 1);
+    for turn in [
+        "open \"Paint\"\ndone \"x\"\n",
+        "window W1 left\nopen \"Paint\"\ndone \"x\"\n",
+        "window W1 close\ndone \"x\"\n",
+    ] {
+        let (r, _) = desk(&[turn, "done \"seen\"\n"], Answer::Yes);
+        assert_eq!(r.outcome, Ok("done: seen".into()), "{turn}");
+    }
 }
 
 /// Logged: a mail went to a domain that was misheard by one letter, with the right one on the screen.

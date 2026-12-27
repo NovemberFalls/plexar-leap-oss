@@ -1472,7 +1472,7 @@ fn main() {
             std::thread::Builder::new()
                 .stack_size(8 << 20)
                 .spawn(move || ears(&handle))?;
-            // shortcut: Linux packages do not update themselves, add it with their first release.
+            // On Linux the system updates Leap: see linux/postinst.
             if cfg!(windows) && std::env::var_os("LEAP_PLANNER").is_none() {
                 let handle = app.clone();
                 std::thread::spawn(move || update::keep(&handle));

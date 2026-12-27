@@ -19,7 +19,12 @@
     "targets": ["deb"],
     "resources": { "transcribe-linux/": "transcribe/", "onnx-linux/": "onnx/" },
     "linux": {
-      "deb": { "depends": ["at-spi2-core", "pulseaudio-utils", "libnotify-bin", "xdg-utils", "libvulkan1", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"] }
+      "deb": {
+        "files": { "/usr/share/plexar-leap/apt.asc": "linux/apt.asc" },
+        "postInstallScript": "linux/postinst",
+        "postRemoveScript": "linux/postrm",
+        "depends": ["at-spi2-core", "pulseaudio-utils", "libnotify-bin", "xdg-utils", "libvulkan1", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"]
+      }
     }
   }
 }

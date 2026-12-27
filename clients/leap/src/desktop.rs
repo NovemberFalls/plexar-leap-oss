@@ -141,6 +141,53 @@ pub fn best_match<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) 
         .or_else(|| find(&|n| safe(n) && want.split_whitespace().all(|w| n.contains(w))))
 }
 
+/// Websites people open by name. Each gets a window of its own: as a tab it could not stand beside another one.
+const SITES: &[(&str, &str)] = &[
+    ("gmail", "https://mail.google.com/"),
+    ("google mail", "https://mail.google.com/"),
+    ("google", "https://www.google.com/"),
+    ("google calendar", "https://calendar.google.com/"),
+    ("google docs", "https://docs.google.com/"),
+    ("google drive", "https://drive.google.com/"),
+    ("google maps", "https://maps.google.com/"),
+    ("youtube", "https://www.youtube.com/"),
+    ("linkedin", "https://www.linkedin.com/"),
+    ("facebook", "https://www.facebook.com/"),
+    ("instagram", "https://www.instagram.com/"),
+    ("reddit", "https://www.reddit.com/"),
+    ("twitter", "https://x.com/"),
+    ("amazon", "https://www.amazon.com/"),
+    ("netflix", "https://www.netflix.com/"),
+    ("github", "https://github.com/"),
+    ("wikipedia", "https://www.wikipedia.org/"),
+    ("yahoo finance", "https://finance.yahoo.com/"),
+    ("chatgpt", "https://chatgpt.com/"),
+    ("claude", "https://claude.ai/"),
+];
+
+/// The address of a website with that name.
+pub fn site(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_lowercase();
+    SITES.iter().find(|s| s.0 == name).map(|s| s.1)
+}
+
+/// A browser window with this title shows the website of that name: "(3) Feed | LinkedIn - Google Chrome".
+pub fn shows_site(title: &str, name: &str) -> bool {
+    let (title, name) = (title.to_lowercase(), name.trim().to_lowercase());
+    let mut parts: Vec<&str> = title
+        .split(['|', '\u{2014}'])
+        .flat_map(|p| p.split(" - "))
+        .map(str::trim)
+        .collect();
+    let browser = parts.pop().unwrap_or("");
+    let browsers = ["chrome", "edge", "firefox", "brave", "vivaldi", "opera", "chromium"];
+    !name.is_empty()
+        && browsers.iter().any(|b| browser.ends_with(b))
+        && parts
+            .iter()
+            .any(|p| *p == name || p.strip_prefix(&name).is_some_and(|rest| rest.starts_with(':')))
+}
+
 /// Up to five installed names that sound like `want`, the closest first.
 pub fn close_matches<'a>(names: impl Iterator<Item = &'a str>, want: &str) -> Vec<&'a str> {
     let words = |s: &str| -> Vec<String> {
@@ -220,15 +267,16 @@ mod win {
         SendInput, VK_ESCAPE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
     };
     use windows::Win32::UI::Shell::{
-        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN,
-        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
+        ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW, BHID_EnumItems, FOLDERID_AppsFolder,
+        IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY,
+        SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect, IsIconic, IsZoomed, PostMessageW, SW_MAXIMIZE,
         SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
         ShowWindow, WM_CLOSE,
     };
-    use windows::core::{HSTRING, w};
+    use windows::core::{HSTRING, PWSTR, w};
 
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -250,6 +298,27 @@ mod win {
 
     fn mine(pid: u32) -> bool {
         pid == std::process::id()
+    }
+
+    /// The program that opens web pages.
+    fn browser() -> Option<std::path::PathBuf> {
+        let mut path = [0u16; 1024];
+        let mut size = path.len() as u32;
+        // SAFETY: the buffer and its size belong together, and both outlive the call.
+        unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL,
+                ASSOCSTR_EXECUTABLE,
+                w!("https"),
+                w!("open"),
+                Some(PWSTR(path.as_mut_ptr())),
+                &mut size,
+            )
+        }
+        .ok()
+        .ok()?;
+        let end = path.iter().position(|c| *c == 0)?;
+        Some(String::from_utf16(&path[..end]).ok()?.into()).filter(|p: &std::path::PathBuf| p.is_file())
     }
 
     /// The app in front. None while that is nothing, or Leap itself.
@@ -495,6 +564,30 @@ mod win {
             format!("W{}", i + 1)
         }
 
+        /// In a new window of the user's own browser.
+        fn open_site(&mut self, name: &str, address: &str) -> Result<String, String> {
+            let browser = browser().ok_or("no browser is set as the default")?;
+            let before: Vec<isize> = self.list().iter().map(|w| w.0).collect();
+            std::process::Command::new(browser)
+                .args(["--new-window", address])
+                .spawn()
+                .map_err(|e| format!("could not start the browser: {e}"))?;
+            let (until, mut new) = (Instant::now() + Duration::from_secs(10), None);
+            while Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(60));
+                let Some((h, _, title)) = self.list().into_iter().find(|w| !before.contains(&w.0)) else {
+                    continue;
+                };
+                let since = *new.get_or_insert_with(Instant::now);
+                // The next request may name the site, and only the title tells which window that is.
+                if super::shows_site(&title, name) || since.elapsed() > Duration::from_secs(4) {
+                    bring(probe::hwnd(h))?;
+                    return Ok(format!("{name} is open in a new window, {} ({title:?})", self.id(h)));
+                }
+            }
+            Err(format!("{name} was opened, but no new window has appeared"))
+        }
+
         fn find(&self, id: &str) -> Result<HWND, String> {
             let i = id.trim_start_matches('W').parse::<usize>().ok();
             let hwnd = i.and_then(|i| self.known.get(i.checked_sub(1)?).copied());
@@ -536,7 +629,13 @@ mod win {
             }
             let apps = apps()?;
             let names = apps.iter().map(|a| a.0.as_str());
-            let i = best_match(names.clone(), name).ok_or_else(|| match close_matches(names, name)[..] {
+            let i = best_match(names.clone(), name);
+            if i.is_none()
+                && let Some(address) = super::site(name)
+            {
+                return self.open_site(name, address);
+            }
+            let i = i.ok_or_else(|| match close_matches(names, name)[..] {
                 [] => format!("no installed app is called {name:?}"),
                 ref close => format!("no installed app is called {name:?}; installed with a similar name: {close:?}"),
             })?;
@@ -762,6 +861,56 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sites_are_known_by_name() {
+        assert_eq!(site("LinkedIn"), Some("https://www.linkedin.com/"));
+        assert_eq!(site("linked"), None);
+        for (title, name) in [
+            ("(3) Feed | LinkedIn - Google Chrome", "linkedin"),
+            ("LinkedIn: Log In or Sign Up - Google Chrome", "LinkedIn"),
+            ("Inbox (49,182) - ann@example.com - Gmail - Google Chrome", "gmail"),
+            ("Gmail \u{2014} Mozilla Firefox", "gmail"),
+        ] {
+            assert!(shows_site(title, name), "{title}");
+        }
+        for (title, name) in [
+            ("LinkedIn tips - Google Chrome", "linkedin"),
+            ("Gmail - Notepad", "gmail"),
+            ("New Tab - Google Chrome", "google chrome"),
+            ("New Tab - Google Chrome", ""),
+        ] {
+            assert!(!shows_site(title, name), "{title}");
+        }
+    }
+
+    /// Opens two windows of the user's browser.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "opens windows: cargo test --release -p plexar-leap --lib two_sites -- --ignored --nocapture"]
+    fn two_sites_stand_side_by_side() {
+        let mut d = WinDesktop::default();
+        let view = View {
+            display: 1,
+            region: None,
+        };
+        let mut at = Vec::new();
+        for (name, side) in [("wikipedia", 0.0), ("github", 0.5)] {
+            let begun = std::time::Instant::now();
+            println!("{:?} in {:?}", d.open(name), begun.elapsed());
+            let w = d
+                .windows(view)
+                .into_iter()
+                .find(|w| shows_site(&w.title, name))
+                .unwrap();
+            println!("{:?}", d.window(&w.id, &Do::Fill([side, 0.0, 0.5, 1.0]), view));
+            at.push(w.id);
+        }
+        assert_ne!(at[0], at[1]);
+        for id in at {
+            d.window(&id, &Do::Close, view).unwrap();
+        }
+    }
 
     #[test]
     fn typed_text_is_compared_with_what_stands_there() {

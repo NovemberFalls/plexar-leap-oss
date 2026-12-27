@@ -78,7 +78,8 @@ For Ubuntu 22.04 to 24.04 and Debian 12 and 13, on a 64-bit Intel or AMD process
 2. Get the [package](https://leap.plexar.tech/PlexarLeap.deb) and install it: `sudo apt install ./PlexarLeap*.deb`.
 3. Start Plexar Leap from your apps and follow its steps.
 
-New versions do not install themselves on Linux. Not there yet: coding agents, "Follow only me", and answers aloud on most
+New versions come with the updates of your system, and Ubuntu and Debian install them by themselves where automatic updates are on. Restart
+Leap to use the new one. To turn this off, write `Enabled: no` in `/etc/apt/sources.list.d/plexar-leap.sources`. Not there yet: coding agents, "Follow only me", and answers aloud on most
 systems. Let Leap open Chrome or Chromium itself: one that was open already does not show it the buttons on a page.
 It was tested on virtual screens; tell us how it does on yours.
 

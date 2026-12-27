@@ -40,6 +40,10 @@ pub trait Planner: Send {
     }
     /// A new task begins; earlier turns no longer matter.
     fn new_task(&mut self) {}
+    /// What was written needs no look at the screen afterwards when it ran without a problem.
+    fn finished(&self) -> bool {
+        false
+    }
     fn plan(&mut self, jpeg: &[u8], text: &str, on_text: OnText) -> Result<(), String>;
     /// One answer to a text of its own, with no screen and no memory.
     fn answer(&mut self, _system: &str, _text: &str) -> Result<String, String> {
@@ -75,7 +79,7 @@ code "job"                give a coding agent something new to make; it works by
 say "answer"              tell the user something: they read it in Leap
 done "summary"            the whole task is complete
 
-- To move, size, arrange or switch windows use window lines, never the mouse. Windows are listed as W1, W2, ...
+- To move, size, arrange or switch windows use window lines, never the mouse. Windows are listed as W1, W2, ... A window line that ran did work: when that was the whole task, write done in the same reply. "This on the left and that on the right" means both side by side: two websites need two windows, so open "gmail" gives a known website a window of its own; for another website press ctrl+n first.
 - If open finds no such app but names similar ones, the name was misheard: open the one that fits, or write done "unclear: " with the names when several fit.
 - A control can show its state: selected, on, off, expanded, collapsed. Do not press one that already is as it should be.
 - "Notes about" an app come from the user or from Leap: follow them.

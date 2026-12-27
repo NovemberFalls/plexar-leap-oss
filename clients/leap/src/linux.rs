@@ -238,6 +238,38 @@ impl LinuxDesktop {
         all
     }
 
+    /// In a new window of a browser.
+    fn open_site(&mut self, name: &str, address: &str, apps: Vec<App>) -> Result<String, String> {
+        // shortcut: the first browser found, ask xdg-settings when somebody has two.
+        let mut browser = (apps.into_iter())
+            .find(|a| {
+                let program = a.command.first().and_then(|c| c.rsplit('/').next()).unwrap_or("");
+                CHROMIUM.contains(&program) || program.starts_with("firefox")
+            })
+            .ok_or("no browser is installed")?;
+        browser.command.extend(["--new-window".into(), address.into()]);
+        let before: Vec<u32> = self.list().iter().map(|w| w.id).collect();
+        start(&browser)?;
+        let (until, mut new) = (Instant::now() + Duration::from_secs(10), None);
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(60));
+            let Some(w) = self.list().into_iter().find(|w| !before.contains(&w.id)) else {
+                continue;
+            };
+            let since = *new.get_or_insert_with(Instant::now);
+            // The next request may name the site, and only the title tells which window that is.
+            if crate::desktop::shows_site(&w.title, name) || since.elapsed() > Duration::from_secs(4) {
+                self.x.activate(w.id)?;
+                return Ok(format!(
+                    "{name} is open in a new window, {} ({:?})",
+                    self.id(w.id),
+                    w.title
+                ));
+            }
+        }
+        Err(format!("{name} was opened, but no new window has appeared"))
+    }
+
     fn id(&mut self, w: u32) -> String {
         let i = self.known.iter().position(|k| *k == w).unwrap_or_else(|| {
             self.known.push(w);
@@ -285,7 +317,13 @@ impl Desktop for LinuxDesktop {
         }
         let apps = apps();
         let names = apps.iter().map(|a| a.name.as_str());
-        let i = best_match(names.clone(), name).ok_or_else(|| match close_matches(names, name)[..] {
+        let i = best_match(names.clone(), name);
+        if i.is_none()
+            && let Some(address) = crate::desktop::site(name)
+        {
+            return self.open_site(name, address, apps);
+        }
+        let i = i.ok_or_else(|| match close_matches(names, name)[..] {
             [] => format!("no installed app is called {name:?}"),
             ref close => format!("no installed app is called {name:?}; installed with a similar name: {close:?}"),
         })?;

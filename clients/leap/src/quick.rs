@@ -165,6 +165,9 @@ pub fn parse(said: &str) -> Option<Quick> {
         "close" | "quit" => app(rest).map(|a| Quick::App(a, "close")),
         "put" | "move" | "snap" => {
             let (what, to) = rest.rsplit_once(" on the ").or_else(|| rest.rsplit_once(" to the "))?;
+            let to = [" of the screen", " of my screen", " of the monitor", " of my monitor"]
+                .iter()
+                .fold(to, |t, end| t.strip_suffix(end).unwrap_or(t));
             let to = to.trim_end_matches(" half").trim_end_matches(" side");
             let to = ["left", "right", "top", "bottom", "center"]
                 .into_iter()
@@ -201,15 +204,18 @@ fn windows(text: &str) -> impl Iterator<Item = (&str, String, &str)> {
     })
 }
 
+/// The title between the quotes of a window's line.
+fn title(line: &str) -> &str {
+    line.split_once('"')
+        .and_then(|(_, t)| t.rsplit_once('"'))
+        .map_or("", |t| t.0)
+}
+
 /// The window belongs to the app of that name: Word's program is called WINWORD.EXE, but its title ends in "- Word".
 fn is_of((_, app, line): &(&str, String, &str), name: &str) -> bool {
     let short = name.rsplit(' ').next().unwrap_or(name);
     let app = app.trim_end_matches(".exe");
-    let title = line
-        .split_once('"')
-        .and_then(|(_, t)| t.rsplit_once('"'))
-        .map_or("", |t| t.0)
-        .to_lowercase();
+    let title = title(line).to_lowercase();
     let last = title.rsplit(" - ").next().unwrap_or("");
     app == name.replace(' ', "") || app == short || last == name || last.ends_with(&format!(" {name}"))
 }
@@ -228,7 +234,12 @@ fn middle(line: &str) -> Option<(i64, i64)> {
 impl Quick {
     /// The command line for it on this screen. None: a model must look.
     fn line(&self, text: &str) -> Option<String> {
-        let of = |name: &str| Some(format!("window {} front", windows(text).find(|w| is_of(w, name))?.0));
+        let find = |name: &str| {
+            (windows(text).find(|w| is_of(w, name)))
+                .or_else(|| windows(text).find(|w| crate::desktop::shows_site(title(w.2), name)))
+                .map(|w| w.0)
+        };
+        let of = |name: &str| Some(format!("window {} front", find(name)?));
         let each = |lines: Vec<String>| (!lines.is_empty()).then(|| lines.join("\n"));
         match self {
             Quick::Line(l) => Some(l.to_string()),
@@ -239,7 +250,7 @@ impl Quick {
                 let all = windows(text).filter(|w| is_of(w, name));
                 each(all.map(|(id, ..)| format!("window {id} {what}")).collect())
             }
-            Quick::App(name, what) => Some(format!("window {} {what}", windows(text).find(|w| is_of(w, name))?.0)),
+            Quick::App(name, what) => Some(format!("window {} {what}", find(name)?)),
             Quick::Desktop => {
                 let up = windows(text).filter(|w| !w.2.ends_with(" minimized"));
                 each(up.map(|(id, ..)| format!("window {id} minimize")).collect())
@@ -277,6 +288,9 @@ impl Planner for First<'_> {
     }
     fn grid(&self) -> bool {
         self.todo.is_none() && self.then.grid()
+    }
+    fn finished(&self) -> bool {
+        self.ran && self.todo.is_some()
     }
     fn warm(&mut self) -> Result<(), String> {
         // Not needed, so it must not fail or slow a quick command.

@@ -113,6 +113,8 @@ struct TurnLog {
     skip: bool,
     /// A window moved, or an app or a menu opened: positions and numbers are stale.
     moved: bool,
+    /// Something changed that only a new screenshot shows: `done` must wait for it.
+    look: bool,
     /// Something was drawn, or typed where it cannot be read back: only a new picture shows how it came out.
     unseen: bool,
     /// End the task.
@@ -359,7 +361,7 @@ impl<U: Ui> Engine<U> {
         let (mut out, mut front) = (String::new(), None);
         for w in self.desktop.iter_mut().flat_map(|d| d.windows(view)) {
             front.get_or_insert_with(|| w.app.clone());
-            out.push_str(&format!("{} {} {:?} ", w.id, w.app, clip(&w.title, 80)));
+            out.push_str(&format!("{} {} {:?} ", w.id, w.app, clip(&w.title, 160)));
             out.push_str(&match w.at {
                 None => "minimized".into(),
                 Some(_) if w.display != view.display => format!("on display {}", w.display),
@@ -482,6 +484,10 @@ impl<U: Ui> Engine<U> {
             }
             if let Some(summary) = log.done {
                 return Ok(format!("done: {summary}"));
+            }
+            let bad = |n: &String| ["Failed: ", "Not run: ", "Refused"].iter().any(|b| n.starts_with(b));
+            if planner.finished() && log.ran > 0 && !log.skip && !log.notes.iter().any(bad) {
+                return Ok("done: OK".into());
             }
             self.acted |= log.ran > 0;
             notes = log.notes;
@@ -944,6 +950,7 @@ impl<U: Ui> Engine<U> {
         };
         log.ran += 1;
         log.moved = true;
+        log.look |= !matches!(window, Some((_, ref w)) if !matches!(w, Do::Close));
         match done {
             Ok(what) => {
                 self.ui.line(format!("  ok      {line}"));
@@ -1017,7 +1024,7 @@ impl<U: Ui> Engine<U> {
                 return Ok(());
             }
             // Never take its word: it must have seen what the windows did.
-            "done" if log.moved => {
+            "done" if log.look => {
                 log.notes.push(
                     "Not done yet: windows or menus changed. Check the new screenshot, then write done or fix it."
                         .into(),
@@ -1199,10 +1206,12 @@ impl<U: Ui> Engine<U> {
             Ok(_) => {
                 log.unseen |= c.verb == "stroke";
                 // What is in the menu has no numbers yet, and the other numbers shift.
-                log.moved |= c.verb == "el_press"
+                let menu = c.verb == "el_press"
                     && (self.look.elements.iter())
                         .find(|e| e.n.is_some_and(|n| i64::from(n) == c.int("el")))
                         .is_some_and(|e| e.state.as_deref() == Some("collapsed"));
+                log.moved |= menu;
+                log.look |= menu;
                 self.ui.line(format!("  ok      {}", shown(&c.raw)));
                 log.notes.push(format!("Ran: {}", shown(&c.raw)));
                 self.floor.ran(c, &self.look.elements);

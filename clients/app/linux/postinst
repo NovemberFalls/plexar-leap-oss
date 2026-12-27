@@ -1,0 +1,18 @@
+#!/bin/sh
+# New versions come with the system's updates. To turn that off, set "Enabled: no" in the first file: it is kept.
+set -e
+[ "$1" = configure ] || exit 0
+list=/etc/apt/sources.list.d/plexar-leap.sources
+[ -e "$list" ] || cat > "$list" <<'END'
+Enabled: yes
+Types: deb
+URIs: https://downloads.plexar.tech/leap/
+Suites: apt/
+Architectures: amd64
+Signed-By: /usr/share/plexar-leap/apt.asc
+END
+auto=/etc/apt/apt.conf.d/51plexar-leap
+[ -e "$auto" ] || cat > "$auto" <<'END'
+// Where the system installs updates by itself, also those of Plexar Leap.
+Unattended-Upgrade::Origins-Pattern { "origin=PlexarLeap"; };
+END

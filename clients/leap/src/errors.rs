@@ -76,6 +76,9 @@ impl Planner for Noted<'_> {
     fn grid(&self) -> bool {
         self.planner.grid()
     }
+    fn finished(&self) -> bool {
+        self.planner.finished()
+    }
     fn warm(&mut self) -> Result<(), String> {
         self.planner.warm()
     }
