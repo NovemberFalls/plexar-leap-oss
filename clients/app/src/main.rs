@@ -111,6 +111,8 @@ struct Leap {
     answers: Mutex<String>,
     /// An answer is shown or offered in the bar.
     answering: AtomicBool,
+    /// When the last request began.
+    asked_at: Mutex<Option<Instant>>,
     /// The last request ended with a question of Leap, which stands in the bar.
     asked: AtomicBool,
     /// The voice the user chose. Empty: the system's own. None: not asked yet.
@@ -156,16 +158,23 @@ impl Leap {
         self.jobs.load(Ordering::SeqCst) > 0
     }
 
+    /// In the middle of something that starting again would cut off.
+    fn working(&self) -> bool {
+        self.busy()
+            || lock(&self.captions).is_some()
+            || [&self.coding, &self.installing]
+                .iter()
+                .any(|f| f.load(Ordering::SeqCst))
+    }
+
     /// An update would interrupt something.
     fn in_use(&self) -> bool {
         // A card left open, such as the first question, must not hold updates back.
         let reading = lock(&self.open).is_some_and(|since| since.elapsed() < READING);
-        reading
-            || self.busy()
-            || lock(&self.captions).is_some()
-            || [&self.awake, &self.held, &self.coding, &self.installing]
-                .iter()
-                .any(|f| f.load(Ordering::SeqCst))
+        // Who always listens can stay in a conversation for days.
+        let talking =
+            self.awake.load(Ordering::SeqCst) && lock(&self.asked_at).is_some_and(|at| at.elapsed() < READING);
+        reading || talking || self.working() || self.held.load(Ordering::SeqCst)
     }
 
     /// Keep what happened with the last request. Ok: what to say about it.
@@ -315,6 +324,11 @@ fn explore(what: &std::ffi::OsStr) -> Result<(), String> {
 fn get_key(planner: String) -> Result<(), String> {
     let p = PLANNERS.iter().find(|p| p.0 == planner).ok_or("no such planner")?;
     explore(p.3.and_then(page).ok_or("it needs no key")?.as_ref())
+}
+
+#[tauri::command]
+async fn check_updates(app: AppHandle) -> Result<String, String> {
+    update::now(app).await
 }
 
 #[tauri::command]
@@ -723,6 +737,9 @@ fn begin(task: String, whole: Option<String>, stops: usize, leap: &Leap, tell: &
             Ok(()) => json!({ "reminder": format!("I will remind you in {long}") }),
             Err(e) => json!({ "error": e }),
         });
+    }
+    if voice::is_update(&task) {
+        return tell(json!({ "update": true }));
     }
     tell(json!({ "task": task }));
     if let Err(e) = queue(task, whole, stops, leap) {
@@ -1273,6 +1290,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
             }
             said = task.clone();
             leap.asked.store(false, Ordering::SeqCst);
+            *lock(&leap.asked_at) = Some(Instant::now());
             *lock(&leap.last) = Record {
                 said: said.clone(),
                 before: recent.iter().cloned().collect(),
@@ -1309,7 +1327,7 @@ fn work(app: &AppHandle, jobs: &Receiver<Do>) {
                     planner: &mut first,
                     last: leap.last.clone(),
                 };
-                let task = whole.map_or(task.clone(), |w| steps::part(&task, &w));
+                let task = whole.map_or(json!(task).to_string(), |w| steps::part(&task, &w));
                 let task = planner::in_conversation(&recent, &task);
                 run(&job, &mut noted, Bar(app.clone()), &task, &leap.stop, &mut |_| {})
             }
@@ -1377,6 +1395,7 @@ fn main() {
             answers: Mutex::new(saved_answers(&saved())),
             answering: AtomicBool::new(false),
             asked: AtomicBool::new(false),
+            asked_at: Mutex::new(None),
             speaker: Mutex::new(saved()["speaker"].as_str().map(String::from)),
             mouth: Mutex::new(None),
             fetching: AtomicBool::new(false),
@@ -1416,6 +1435,7 @@ fn main() {
             state,
             choose,
             get_key,
+            check_updates,
             show_errors,
             show_notes,
             guide,

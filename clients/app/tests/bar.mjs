@@ -132,5 +132,9 @@ for (const [mode, want] of [["aloud", "aloud"], ["ask", "ask"]]) {
   b.el("answers").onchange();
   assert.deepEqual({ ...b.told("answers") }, { how: "show" });
 }
+b = await bar("aloud");
+await b.send("voice", { update: true });
+assert.ok(b.calls.some((c) => c[0] === "check_updates"), "asked for by voice");
+assert.equal(b.el("update").disabled, false, "and it can be asked for again");
 console.log("the bar is right");
 process.exit(0);

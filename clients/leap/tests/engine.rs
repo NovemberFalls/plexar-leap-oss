@@ -551,6 +551,38 @@ fn a_drawing_goes_out_as_held_strokes() {
     assert!(r.prompts[1].contains("Leap's own window"));
 }
 
+/// Logged: Leap typed its own notes into a chat.
+#[test]
+fn leaps_own_words_are_never_typed() {
+    let before = [("open Gmail".to_string(), "OK".to_string())];
+    let notes = plexar_leap::planner::in_conversation(&before, "x")
+        .replace('"', "'")
+        .replace('\n', "\\n");
+    let own: &'static str = format!("type #3 \"{}\"\n", notes.trim_start_matches("x\\n")).leak();
+    let r = run(Mode::Background, &[own, "done \"unclear: what?\"\n"], Answer::Yes);
+    assert!(r.prompts[1].contains("Leap's own notes"), "{}", r.prompts[1]);
+    assert!(r.desk.acted.borrow().is_empty() && r.desk.posted.borrow().is_empty());
+}
+
+/// Logged: "connect" was clicked again and again while it was connecting.
+#[test]
+fn the_same_click_turn_after_turn_is_not_carried_out() {
+    let r = run(Mode::Background, &["click 100 100\n"; 9], Answer::YesToUnnamed);
+    assert!(r.outcome.unwrap_err().starts_with("stuck"));
+    assert_eq!(
+        r.desk
+            .posted
+            .borrow()
+            .iter()
+            .filter(|p| format!("{p:?}").contains("Down"))
+            .count(),
+        2,
+        "clicked twice at most"
+    );
+
+    assert!(r.prompts[3].contains("Not run: click 100 100"), "{}", r.prompts[3]);
+}
+
 #[test]
 fn a_quick_command_that_worked_needs_no_second_look() {
     let did = Arc::new(Mutex::new(Vec::new()));

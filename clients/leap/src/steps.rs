@@ -12,6 +12,8 @@ Write the steps that are not started yet, in the order they must happen, one per
 - Keep every name, number and wish. Say in each step which app or website it is about, when they said it or it is clear: "write hello world in Word", not "write hello world". Words like "it" or "there" that are about something before this request stay as they are.
 - Finding something out and then writing it somewhere is one step: "write the highs and lows of QQQ for the last week in Excel". So is composing and sending one message, with everything they said about it.
 - A question, a game or a thing to build is one step, in their own words.
+- "On the right", "at the top" or "where it says Ana" can also tell WHERE to look: "on the right hand side go to the computers and click on Ana" is one step: in the window on the right, click on Ana under computers. Only when they want a window placed it is: put Chrome on the right.
+- Going, scrolling or moving the mouse to something that they then want clicked is part of that click: "move the mouse down and click connect where it says Ana" is one step: click connect where it says Ana
 - Use these forms when they fit, with the plain name of the app:
   minimize all windows
   open Chrome        (also for relaunch, start, bring up, bring back, bring to the front)
@@ -135,8 +137,9 @@ impl Steps {
 /// One step for the planner that drives, with what it is a part of.
 pub fn part(step: &str, said: &str) -> String {
     format!(
-        "{step}\nThis is one step of what the user said: {}. The other steps are done separately, before and after \
+        "{}\nThis is one step of what the user said: {}. The other steps are done separately, before and after \
          this one: do only this step, then write done.",
+        json!(step),
         json!(said)
     )
 }

@@ -214,6 +214,23 @@ pub fn converse(said: &str, awake: bool) -> Heard<'_> {
     }
 }
 
+/// "Check for updates", "update yourself": about Leap, not about Windows or another app.
+pub fn is_update(said: &str) -> bool {
+    let said = called(said).1.to_lowercase();
+    let words: Vec<_> = (said.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty() && !matches!(*w, "please" | "can" | "could" | "you" | "now" | "plexar"))
+        .collect();
+    matches!(
+        words.join(" ").as_str(),
+        "check for updates"
+            | "check for an update"
+            | "check for leap updates"
+            | "check for updates for leap"
+            | "update leap"
+            | "update yourself"
+    )
+}
+
 /// "Thanks", "great, thank you", "that's all": the user is done with the answer.
 pub fn is_thanks(said: &str) -> bool {
     let said = called(said).1.to_lowercase().replace('\u{2019}', "'");

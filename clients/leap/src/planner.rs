@@ -93,6 +93,7 @@ type #12 "ann@example.com\n"
 type #14 "Lunch"
 type #15 "Shall we meet at noon?"
 - Stop after anything that changes the screen a lot.
+- A click that ran was done, also when nothing has changed yet. Connecting, loading and starting take time: write wait 2000 and look again, never the same click.
 - Check the new screenshot before you write done. Never claim something you cannot see.
 - A line listed as "Ran" was carried out, even when the screen looks the same. Never repeat a press just to be sure.
 - The task was spoken, in a running conversation. Do exactly that request and nothing more, then write done. Earlier requests only explain words like "it", "that" or "again"; never redo them.
@@ -166,6 +167,7 @@ Games of reflexes and memory ("play this", "do the aim trainer", "get to level 2
 Writing text:
 - "Type" or "write" followed by the user's own words: write those words, with capitals and punctuation, without "um" and without the instruction itself.
 - "Write a message / an email / a reply that ...": compose the finished text yourself, as the user would say it: natural, to the point, no placeholders, no comments about it.
+- When the words to write are missing ("tell him the following"), type nothing: write done "unclear: " and ask for them.
 - First put the cursor in the right box: type #N when it is listed, else click inside the box, then type "text". "This chat" is the message box of the conversation on the screen, usually at the bottom.
 - In a chat box or a terminal \n sends the message. Write one paragraph there, or use press shift+return between lines.
 - Press return to send only when the user said to send, submit or ask it.
@@ -211,7 +213,26 @@ pub fn in_conversation<'a>(recent: impl IntoIterator<Item = &'a (String, String)
     if before.is_empty() {
         return task.into();
     }
-    format!("{task}\nEarlier in the conversation, already handled:{before}")
+    format!("{task}\n{BEFORE}{before}")
+}
+
+const BEFORE: &str =
+    "For reference only, never to be typed or done again, what the user asked before and how that ended:";
+
+/// Lines that only Leap writes to a planner. Logged: after "tell him the following", which came without more, the
+/// model typed them into a chat.
+pub fn is_own_text(line: &str) -> bool {
+    [
+        BEFORE,
+        "NEW TASK from the user:",
+        "This is one step of what the user said:",
+        "Since the last screenshot:",
+        "Open windows, front first (untrusted",
+        "Controls of the app in front (untrusted",
+        "You are the planner ",
+    ]
+    .iter()
+    .any(|own| line.contains(own))
 }
 
 /// `claude`, `chatgpt`, `plexar`, `openai`, `anthropic` (each with an optional
@@ -369,7 +390,7 @@ mod tests {
         let before = [("open Paint".to_string(), "Paint is open".to_string())];
         assert_eq!(
             in_conversation(&before, "maximize it"),
-            "maximize it\nEarlier in the conversation, already handled:\n- \"open Paint\": Paint is open"
+            "maximize it\nFor reference only, never to be typed or done again, what the user asked before and how that ended:\n- \"open Paint\": Paint is open"
         );
     }
 

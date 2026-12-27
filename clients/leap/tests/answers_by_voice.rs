@@ -1,5 +1,5 @@
 //! What people say to an answer that Leap shows, and what is for the computer instead.
-use plexar_leap::voice::to_answer;
+use plexar_leap::voice::{is_update, to_answer};
 
 #[test]
 fn what_is_said_to_a_shown_answer_is_for_the_answer() {
@@ -68,5 +68,25 @@ fn a_question_of_leap_is_closed_as_a_message() {
         "open the message",
     ] {
         assert_eq!(to_answer(said, false, true), None, "{said}");
+    }
+}
+
+#[test]
+fn updates_of_leap_are_asked_for_by_voice() {
+    for said in [
+        "Check for updates.",
+        "Can you check for updates, please?",
+        "Leap, update yourself",
+        "Update Plexar Leap",
+    ] {
+        assert!(is_update(said), "{said}");
+    }
+    for said in [
+        "Check for Windows updates",
+        "Update Chrome",
+        "Check for updates in Steam",
+        "update the table",
+    ] {
+        assert!(!is_update(said), "{said}");
     }
 }

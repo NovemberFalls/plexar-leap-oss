@@ -23,7 +23,7 @@ use crate::desktop::{self, Desktop, Do, View};
 use crate::floor::{self, Floor, Verdict};
 use crate::lines::{commands, pieces};
 use crate::notes;
-use crate::planner::Planner;
+use crate::planner::{self, Planner};
 use crate::play::{self, Order, Reply};
 
 /// Only for a planner that is `limited`.
@@ -144,6 +144,10 @@ pub struct Engine<U: Ui> {
     stepped_aside: bool,
     /// How often each click was made in this task.
     clicks: HashMap<String, u32>,
+    /// The last click, the picture it was for, and in how many turns it came.
+    last_click: (String, u32, u32),
+    /// The user wants something done again and again.
+    many: bool,
     /// Something ran in this task, or the planner was told that nothing did.
     acted: bool,
     /// The last result that came in, with its command.
@@ -186,6 +190,8 @@ impl<U: Ui> Engine<U> {
             taken_over: false,
             seen: String::new(),
             doubted: Vec::new(),
+            last_click: Default::default(),
+            many: false,
         }
     }
 
@@ -405,6 +411,11 @@ impl<U: Ui> Engine<U> {
         self.limited = planner.limited();
         self.stepped_aside = false;
         self.clicks.clear();
+        self.last_click = Default::default();
+        let asked = task.lines().next().unwrap_or("").to_lowercase();
+        self.many = [" times", "until", "keep ", "every", " all "]
+            .iter()
+            .any(|w| asked.contains(w));
         self.acted = false;
         self.taken_over = false;
         self.seen.clear();
@@ -594,6 +605,15 @@ impl<U: Ui> Engine<U> {
         let t = t.as_str();
         if self.desktop.is_some() && ["open ", "window ", "media "].iter().any(|v| t.starts_with(v)) {
             return self.desktop_line(t, size, log);
+        }
+        if t.starts_with("type ") && !self.over(log) && planner::is_own_text(t) {
+            log.notes.push(
+                "Not run: you were about to type Leap's own notes. Type only what the user wants written; when they did \
+                 not say it, write done \"unclear: \" and ask."
+                    .into(),
+            );
+            log.skip = true;
+            return Ok(());
         }
         if t.starts_with("type ")
             && !self.over(log)
@@ -1078,6 +1098,28 @@ impl<U: Ui> Engine<U> {
     }
 
     fn command(&mut self, c: &Command, log: &mut TurnLog) -> Result<(), String> {
+        if matches!(c.verb.as_str(), "click" | "double") && !self.many {
+            let (raw, seq, turns) = &mut self.last_click;
+            if *raw != c.raw {
+                (*raw, *turns) = (c.raw.clone(), 1);
+            } else if *seq != self.look.seq {
+                *turns += 1;
+            }
+            *seq = self.look.seq;
+            if *turns > 4 {
+                log.end = Some(format!("stuck: {} did not do it", c.raw));
+                return Ok(());
+            }
+            if *turns > 2 {
+                log.notes.push(format!(
+                    "Not run: {} (you did that twice already, and it was carried out. If the app is busy, write wait 2000. \
+                     If it did what was asked, write done. If it missed, aim at another place)",
+                    c.raw
+                ));
+                log.skip = true;
+                return Ok(());
+            }
+        }
         if self.mode != Mode::DryRun && floor::may_paste(c, &self.look.elements) && floor::clipboard_is_private() {
             self.ui.line(format!(
                 "  refused: {} (the clipboard holds something private)",

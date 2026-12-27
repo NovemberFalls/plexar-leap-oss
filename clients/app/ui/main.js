@@ -285,6 +285,19 @@ $("showanswer").onclick = reveal;
 $("how").onclick = guide;
 $("notes").onclick = () => invoke("show_notes").catch(fail);
 $("errors").onclick = () => invoke("show_errors").catch(fail);
+const update = async () => {
+  $("update").disabled = true;
+  say("Checking for updates");
+  try {
+    const found = await invoke("check_updates");
+    if (found) say(found);
+    if ($("status").scrollWidth > $("status").clientWidth) answer(found, true, false);
+  } catch (e) {
+    fail(e);
+  }
+  $("update").disabled = false;
+};
+$("update").onclick = update;
 $("getkey").onclick = () => invoke("get_key", { planner: chosen().id }).catch(fail);
 $("next").onclick = async () => {
   now.guide = !$("hush").checked;
@@ -441,6 +454,7 @@ listen("voice", ({ payload: v }) => {
   if (v.answer === "read" && !$("answer").hidden) speak($("said").textContent.split(/\n\n(?=[A-Z]:\\)/)[0], true);
   if (v.stranger) say("I only follow the voice I know");
   if (v.idle) idle();
+  if (v.update) update();
   if (v.listen) say("Listening");
   if (v.think) say("Understanding");
   if (v.nothing) say("I heard nothing.");
