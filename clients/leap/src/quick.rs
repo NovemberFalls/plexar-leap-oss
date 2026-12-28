@@ -320,6 +320,14 @@ impl Planner for First<'_> {
     fn finished(&self) -> bool {
         self.ran && self.todo.is_some()
     }
+    fn blind(&self, windows: Option<&str>) -> bool {
+        match &self.todo {
+            // These scroll or press keys: the safety rules look at the controls.
+            None | Some(Quick::Line(_) | Quick::Scroll(_)) => false,
+            // When it fits no window, the model takes over.
+            Some(todo) => windows.is_none_or(|w| todo.line(&format!("\nOpen windows, front first\n{w}")).is_some()),
+        }
+    }
     fn warm(&mut self) -> Result<(), String> {
         // Not needed, so it must not fail or slow a quick command.
         if self.todo.is_some() { Ok(()) } else { self.then.warm() }

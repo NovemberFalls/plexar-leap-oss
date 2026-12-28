@@ -739,6 +739,18 @@ fn the_same_click_turn_after_turn_is_not_carried_out() {
     assert!(r.prompts[3].contains("Not run: click 100 100"), "{}", r.prompts[3]);
 }
 
+/// The quick look has no controls; the model that takes over needs them.
+#[test]
+fn a_quick_command_that_fits_nothing_goes_to_the_model_with_the_controls() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let turns = ["said: switch to slack", "done \"unclear: no slack\"\n"];
+    let r = run_on(Mode::Drive, &turns, Answer::Yes, Some(Box::new(Desk(did))));
+    assert_eq!(r.outcome, Ok("done: unclear: no slack".into()));
+    assert_eq!(r.prompts.len(), 1);
+    assert!(r.prompts[0].contains("button \"Send\""), "{}", r.prompts[0]);
+    assert!(r.prompts[0].contains("NEW TASK"), "{}", r.prompts[0]);
+}
+
 #[test]
 fn a_quick_command_that_worked_needs_no_second_look() {
     let did = Arc::new(Mutex::new(Vec::new()));
@@ -839,6 +851,16 @@ fn a_page_that_takes_no_text_is_typed_into() {
     assert!(!r.desk.posted.borrow().is_empty());
 }
 
+/// Found in a review: the click in the middle of the page was not looked at.
+#[test]
+fn a_page_with_a_send_button_in_its_middle_asks_before_the_click() {
+    let turns = ["task: write hello", "type #1 \"hello\"\n", "done \"ok\"\n"];
+    let tree = vec![node("document", "Page", 200), node("button", "Send", 200)];
+    let r = run_with(Mode::Drive, &turns, Answer::No, None, tree);
+    assert!(r.asked.iter().any(|a| a.starts_with("click 240 ")), "{:?}", r.asked);
+    assert!(r.desk.posted.borrow().is_empty());
+}
+
 #[test]
 fn the_same_click_again_and_again_ends_the_task() {
     let turns = ["press #2\npress #2\npress #2\npress #2\npress #2\n"; 12];
@@ -918,4 +940,17 @@ fn nothing_runs_on_old_numbers_after_a_menu_opened() {
     assert!(r.prompts[1].contains("menus changed"), "{}", r.prompts[1]);
     let acted: Vec<String> = r.desk.acted.borrow().iter().map(|a| a.0.clone()).collect();
     assert_eq!(acted, ["Tools", "Bold"]);
+}
+
+#[test]
+fn read_and_wait_do_not_count_as_idle_turns() {
+    // `read` returns new text so it must not trip idle; repeated `wait` stays guarded by `stops_when_nothing_changes`.
+    let (r, _) = desk(
+        &["read\n", "read\n", "read\n", "read\n", "wait 1\n", "done \"ok\"\n"],
+        Answer::Yes,
+    );
+    assert_eq!(r.outcome, Ok("done: ok".into()));
+    for p in &r.prompts[1..=4] {
+        assert!(!p.contains("The screen did not change."), "{p}");
+    }
 }

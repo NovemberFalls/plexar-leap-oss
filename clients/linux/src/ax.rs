@@ -35,6 +35,84 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         Ok(roots)
     }
 
+    fn verify(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+        el: &AxElement,
+    ) -> Result<AxElement, String> {
+        if self.last_target != Some(target) || self.probe.start_time(target.pid) != Some(target.start_time) {
+            return Err("stale_target".into());
+        }
+        let found = atspi::find(
+            &self.listed,
+            &el.role,
+            el.title.as_ref(),
+            el.label.as_ref(),
+            [el.x, el.y, el.w, el.h],
+        )
+        .ok_or("stale_target")?
+        .obj
+        .clone();
+        let info = self.src.info(&found).map_err(|_| "stale_target".to_string())?;
+        if !atspi::has_state(&info.states, atspi::state::SHOWING) {
+            return Err("stale_target".into());
+        }
+        let rect = info
+            .extents
+            .map(|e| atspi::to_frame(e, region, frame))
+            .ok_or("stale_target")?;
+        let secure = info.secure();
+        let role_name = if secure {
+            "password text"
+        } else {
+            info.role_name.as_str()
+        };
+        let (norm, _) = atspi::role(role_name);
+        let non_empty = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
+        let name = if !secure && norm == "text" && info.name.is_empty() && info.has("Text") {
+            self.src
+                .text(&found, atspi::MAX_TEXT)
+                .map(|w| w.replace('\u{fffc}', " ").trim().to_string())
+                .unwrap_or_default()
+        } else {
+            info.name
+        };
+        let enabled = atspi::has_state(&info.states, atspi::state::ENABLED)
+            || atspi::has_state(&info.states, atspi::state::SENSITIVE);
+        let live_el = if secure {
+            AxElement {
+                role: SECURE_ROLE.into(),
+                x: rect[0],
+                y: rect[1],
+                w: rect[2],
+                h: rect[3],
+                enabled: Some(enabled),
+                ..Default::default()
+            }
+        } else {
+            AxElement {
+                role: norm.into(),
+                title: non_empty(&name),
+                label: non_empty(&info.description),
+                x: rect[0],
+                y: rect[1],
+                w: rect[2],
+                h: rect[3],
+                enabled: Some(enabled),
+                ..Default::default()
+            }
+        };
+        if !leap_core::backend::same_element(&live_el, el) {
+            return Err("stale_target".into());
+        }
+        Ok(AxElement {
+            enabled: Some(enabled),
+            ..el.clone()
+        })
+    }
+
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         if self.last_target != Some(target) || self.probe.start_time(target.pid) != Some(target.start_time) {
             return Err("stale_target".into());

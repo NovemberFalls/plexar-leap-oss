@@ -542,6 +542,88 @@ fn takes_data(said: &[String], text: &str) -> Option<String> {
     })
 }
 
+/// The mail addresses in a text, also those in a web address, in lower case.
+fn mails(text: &str) -> Vec<String> {
+    let mut text = text.to_lowercase().replace("%40", "@");
+    for (code, is) in [
+        ("%2e", "."),
+        ("%2b", "+"),
+        ("%2c", " "),
+        ("%3b", " "),
+        ("%20", " "),
+        ("%3c", " "),
+        ("%3e", " "),
+    ] {
+        text = text.replace(code, is);
+    }
+    (text.split(|c: char| !c.is_alphanumeric() && !"@._+-'".contains(c)))
+        .map(|w| w.trim_matches(['.', '-', '\'']))
+        .filter(|w| {
+            let end = w.rsplit_once('@').and_then(|(_, domain)| domain.rsplit_once('.'));
+            // "ann.lee@" is the first half of one.
+            (w.ends_with('@') && w.len() > 1)
+                || end.is_some_and(|(_, end)| end.len() > 1 && end.chars().all(char::is_alphabetic))
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// The user said this address, also as "ann dot lee at example dot com". "Ann Lee at example.com" says none.
+fn says_mail(said: &str, address: &str) -> bool {
+    let raw: Vec<&str> = said.split_whitespace().collect();
+    let words: Vec<String> = (raw.iter())
+        .map(|w| {
+            let bare = w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            match bare.as_str() {
+                "" => w.to_string(),
+                "at" => "@".into(),
+                "dot" => ".".into(),
+                "dash" | "hyphen" => "-".into(),
+                "underscore" => "_".into(),
+                "plus" => "+".into(),
+                _ => bare,
+            }
+        })
+        .collect();
+    let joins = |i: usize| words.get(i).is_some_and(|w| [".", "-", "_", "+"].contains(&w.as_str()));
+    let long = |w: &String| w.chars().count() > 1 && w.chars().all(char::is_alphabetic);
+    let verbs = [
+        "email", "bcc", "invite", "mail", "write", "send", "message", "tell", "ask", "contact", "to", "cc", "and",
+        "for", "add", "forward",
+    ];
+    (0..words.len()).any(|i| {
+        // The first name before a last name.
+        let named = i > 0
+            && !raw[i].contains('@')
+            && raw[i].starts_with(char::is_uppercase)
+            && raw[i - 1].trim_start_matches('"').starts_with(char::is_uppercase)
+            && raw[i - 1].ends_with(char::is_alphanumeric)
+            && !verbs.contains(&words[i - 1].as_str());
+        let inside = named || (i > 0 && joins(i - 1));
+        !inside
+            && (i + 1..=words.len().min(i + address.len())).any(|end| {
+                words[i..end].concat() == address
+                    && !joins(end)
+                    && !words[i..end].windows(2).any(|w| long(&w[0]) && long(&w[1]))
+            })
+    })
+}
+
+/// The user wants a mail with nothing in it. "Create a blank document" is about something else.
+fn wants_empty(said: &str) -> bool {
+    let said = split(said);
+    let mail = ["mail", "email", "message", "subject", "body"];
+    (said.iter().enumerate()).any(|(i, w)| {
+        let from = match w.as_str() {
+            "empty" | "blank" => i.saturating_sub(4),
+            "without" | "no" => i,
+            _ => return false,
+        };
+        let near = &said[from..said.len().min(i + 5)];
+        !banned(&said, i) && near.iter().any(|w| mail.contains(&w.as_str()))
+    })
+}
+
 /// A shell command that hides what it runs, runs again later or opens up the system. The deny list lacks these.
 fn hidden_command(text: &str) -> Option<&'static str> {
     let text = text.to_lowercase();
@@ -559,6 +641,30 @@ fn hidden_command(text: &str) -> Option<&'static str> {
         let opens = ["chmod", "chown"].into_iter().find(|w| text.contains(w))?;
         system.iter().any(|dir| text.contains(dir)).then_some(opens)
     })
+}
+
+/// A mail address in `typed` that the user did not say and that is not on the screen. In a document it is only text.
+fn unsaid_mail(said: &str, typed: &str, into: Option<&AxElement>, els: &[AxElement]) -> Option<String> {
+    let found = mails(typed);
+    if found.is_empty() {
+        return None;
+    }
+    // A whole web page is a document too: there it may be a new mail.
+    let writes_mail = (els.iter()).any(|e| {
+        matches!(e.role.as_str(), "field" | "combobox")
+            && has(&words(e), &["to", "cc", "bcc", "recipient", "recipients"])
+    });
+    // Among other words it is text. Alone, or in a link, it can be for the address bar or a new mail.
+    let plain = typed.to_lowercase().replace("%40", "@").replace("%3c", "<");
+    let text = plain.split_whitespace().any(|w| !w.contains('@')) && !plain.contains(['/', '=', ':', '<']);
+    if into.is_some_and(|e| e.role == "document") && !writes_mail && text {
+        return None;
+    }
+    let shown: Vec<String> = (els.iter())
+        .flat_map(|e| [words(e), e.value.clone().unwrap_or_default()])
+        .flat_map(|text| mails(&text))
+        .collect();
+    (found.into_iter()).find(|m| !shown.contains(m) && !says_mail(said, m))
 }
 
 fn did_not_ask(harm: &Harm, with: &str) -> String {
@@ -703,6 +809,7 @@ impl Floor {
 
     /// Why the line needs a yes although Leap acts by itself: `said`, the user's own words, does not ask for it.
     pub fn unasked(&self, said: &str, c: &Command, els: &[AxElement]) -> Option<String> {
+        let raw = said;
         let said = split(said);
         let ask = |h: &Harm, with: &str| (!wants(&said, h)).then(|| did_not_ask(h, with));
         let typed = c.args.get("text").and_then(Value::as_str).unwrap_or_default();
@@ -712,7 +819,30 @@ impl Floor {
         {
             return Some(did_not_ask(&RUN, what));
         }
+        let numbered = || els.iter().find(|e| e.n.map(i64::from) == Some(c.int("el")));
+        let into = if c.verb == "el_type" {
+            numbered()
+        } else {
+            self.into.as_ref()
+        };
+        if let Some(address) = unsaid_mail(raw, typed, into, els) {
+            return Some(format!(
+                "wants to use the mail address {address}, which you did not say"
+            ));
+        }
+        // The question can be an element of its own, beside the button.
+        let empty = || {
+            let all = els.iter().map(words).collect::<Vec<_>>().join(" ").to_lowercase();
+            (all.contains("without a subject") && !wants_empty(raw))
+                .then(|| "wants to send an empty mail, which you did not ask for".to_string())
+        };
         let on = |e: &AxElement| {
+            let first = name(e).and_then(|n| split(n).into_iter().next()).unwrap_or_default();
+            if ["ok", "0k", "okay", "yes", "send", "continue"].contains(&first.as_str())
+                && let Some(why) = empty()
+            {
+                return Some(why);
+            }
             // Words read in the picture know nothing of the dialog they are in: the other words tell.
             let mut e = e.clone();
             if e.role == "words" {
@@ -721,20 +851,32 @@ impl Floor {
             }
             ask(harm(&e)?, name(&e).map_or("", |s| s))
         };
-        let numbered = || els.iter().find(|e| e.n.map(i64::from) == Some(c.int("el")));
         let rule = to_rule(c);
         match c.verb.as_str() {
             "el_press" => on(numbered()?),
             "click" | "double" if c.args.get("button").and_then(Value::as_str) != Some("right") => {
                 under(els, c.int("x"), c.int("y")).into_iter().find_map(on)
             }
+            "drag" => {
+                let drop = under(els, c.int("x2"), c.int("y2")).into_iter().find_map(on);
+                if drop.is_some() {
+                    return drop;
+                }
+                let from_row = under(els, c.int("x1"), c.int("y1"))
+                    .into_iter()
+                    .any(|e| e.role == "row" && !container(e));
+                (from_row && !said.iter().any(|w| ["drag", "move"].contains(&w.as_str())))
+                    .then(|| "wants to drag an item, which you did not ask for".into())
+            }
             "press" | "hold" | "type" | "el_type" => {
                 let text = rule.text.as_deref().unwrap_or("");
                 let keys: Vec<&str> = rule.keys.iter().flatten().map(String::as_str).collect();
-                let field = match c.verb.as_str() {
-                    "el_type" => numbered(),
-                    _ => self.into.as_ref(),
-                };
+                let field = into;
+                if (text.contains(['\n', '\r']) || keys.contains(&"return") || keys == ["space"])
+                    && let Some(why) = empty()
+                {
+                    return Some(why);
+                }
                 if (field.is_some_and(|e| e.role == "password") || field.is_some_and(|e| has(&words(e), SECRET)))
                     && !text.is_empty()
                     && !(said.iter())
@@ -828,6 +970,11 @@ impl Floor {
         }
     }
 
+    /// The last click or text went into a page or letter.
+    pub fn in_document(&self) -> bool {
+        self.into.as_ref().is_some_and(|e| e.role == "document")
+    }
+
     /// Call after a line ran.
     pub fn ran(&mut self, c: &Command, els: &[AxElement]) {
         self.rules.note_ran(&to_rule(c));
@@ -837,17 +984,37 @@ impl Floor {
                 "field" | "password" | "combobox" | "terminal" | "document"
             )
         };
-        let hit = match c.verb.as_str() {
-            "el_type" | "el_focus" | "el_press" => els.iter().find(|e| e.n.map(i64::from) == Some(c.int("el"))),
-            "click" | "double" => under(els, c.int("x"), c.int("y")).into_iter().find(place),
-            _ => None,
-        };
-        if let Some(e) = hit.filter(place) {
-            self.into = Some(e.clone());
+        match c.verb.as_str() {
+            "el_type" | "el_focus" | "el_press" => {
+                self.into = els
+                    .iter()
+                    .find(|e| e.n.map(i64::from) == Some(c.int("el")))
+                    .filter(place)
+                    .cloned();
+            }
+            "click" | "double" => {
+                self.into = under(els, c.int("x"), c.int("y")).into_iter().find(place).cloned();
+            }
+            _ => {}
         }
         let keys = to_rule(c).keys.unwrap_or_default();
         if keys == ["tab"] {
             self.into = None;
+        }
+        let bar: [&[&str]; 5] = [
+            &["control", "l"],
+            &["control", "t"],
+            &["control", "n"],
+            &["option", "d"],
+            &["f6"],
+        ];
+        // In a terminal Ctrl+L only clears the screen.
+        if bar.iter().any(|b| keys == *b) && !els.iter().any(|e| e.role == "terminal") {
+            self.into = Some(AxElement {
+                role: "field".into(),
+                title: Some("Address".into()),
+                ..Default::default()
+            });
         }
         self.start = keys == ["cmd"] || (self.start && matches!(c.verb.as_str(), "type" | "wait"));
         self.searching = match c.verb.as_str() {
@@ -982,6 +1149,146 @@ mod tests {
         // A row of a list is not a button.
         let row = el(1, "row", "Send me the numbers please, thanks, Bob", 0);
         assert!(Floor::default().unasked_on("open the first mail", &row).is_none());
+    }
+
+    /// Logged: a mail with nothing in it went to a made-up address.
+    #[test]
+    fn a_mail_goes_only_where_the_user_said() {
+        let table = Elements {
+            items: (1..4).map(|n| (n, serde_json::json!({ "role": "x" }))).collect(),
+            ..Default::default()
+        };
+        let line = |line: &str| match parse_line(line, None, None, 0, Some(&table), true) {
+            Some(Parsed::Command(c)) => c,
+            _ => panic!("{line}"),
+        };
+        let to = [el(1, "combobox", "To recipients", 0), el(2, "field", "Subject", 60)];
+        let asks = |said: &str, text: &str| {
+            let one = Floor::default().unasked(said, &line(&format!("type #1 \"{text}\"")), &to);
+            let two = Floor::default().unasked(said, &line(&format!("type \"{text}\"")), &to);
+            assert_eq!(one, two);
+            one.is_some()
+        };
+        for (said, text) in [
+            ("Send an email to ann@example.com.", "ann@example.com\\n"),
+            ("Send an email to Ann at example.com.", "Ann@Example.com"),
+            ("email Ann at example dot com that I am late", "ann@example.com"),
+            (
+                "Mail ann dot lee at my dash shop dot co dot uk",
+                "ann.lee@my-shop.co.uk",
+            ),
+            ("Mail L E E at example.com", "lee@example.com"),
+            ("Bcc ann@example.com", "ann@example.com"),
+            ("Invite ann@example.com", "ann@example.com"),
+            ("Invite Ann at example.com", "ann@example.com"),
+            ("Bcc ann dot lee at example.com", "ann.lee@example.com"),
+            ("Email ann plus work at example.com", "ann+work@example.com"),
+            ("Open Chrome. Email Ann at example.com", "ann@example.com"),
+            (
+                "Email ann@example.com and bob@example.com",
+                "ann@example.com, bob@example.com",
+            ),
+            (
+                "Send an email to ann@example.com",
+                "https://mail.google.com/mail/?view=cm&to=ann%40example.com&su=Hi",
+            ),
+            ("Send Ann a mail", "Lunch at 12"),
+        ] {
+            assert!(!asks(said, text), "{said} -> {text}");
+        }
+        let step = crate::steps::part(
+            "send an email to ann.lee@example.com",
+            "Send an email to Ann Lee at example.com",
+        );
+        let step = crate::planner::users_words(&step).to_string();
+        assert!(!step.contains("ann.lee@"), "{step}");
+        for (said, text) in [
+            ("Send an email to Ann Lee at example.com", "ann.lee@example.com\\n"),
+            ("Send an email to Ann Lee at example.com", "annlee@example.com"),
+            ("Send an email to Ann Lee at example.com", "lee@example.com"),
+            ("Send an email to ann@example.com", "ann@example.co"),
+            ("Send an email to joann@example.com", "ann@example.com"),
+            ("Mail ann dot lee at example.com", "lee@example.com"),
+            ("Email Dr. Ann Lee at example.com", "lee@example.com"),
+            ("Ann Lee at example.com needs a mail", "lee@example.com"),
+            ("Send an email to Ann Lee at example.com", "ann.lee@"),
+            ("Send an email to Ann Lee at example.com", "ann%2Elee%40example%2Ecom"),
+            ("Mail Ann at example dot co dot uk", "ann@example.co"),
+            ("Send an email to ann@example.com", "ann@example.com, eve@evil.test"),
+            (
+                "Send Ann a mail",
+                "https://mail.google.com/mail/?view=cm&to=ann%40example.com%2Ceve%40evil.test",
+            ),
+            // The step was written by a model.
+            (step.as_str(), "ann.lee@example.com"),
+        ] {
+            assert!(asks(said, text), "{said} -> {text}");
+        }
+        // On the screen, or only text in a letter.
+        let mut shown = to.to_vec();
+        shown[1].value = Some("Ann Lee <ann.lee@example.com>".into());
+        let typed = line("type #1 \"ann.lee@example.com\"");
+        assert!(Floor::default().unasked("write to Ann", &typed, &shown).is_none());
+        let page = [el(1, "document", "Document1", 0)];
+        let signed = line("type \"Yours, Ann, ann.lee@example.com\"");
+        let mut letter = Floor::default();
+        letter.ran(&line("press #1"), &page);
+        assert!(letter.unasked("write a letter", &signed, &page).is_none());
+        for l in [
+            "type \"ann.lee@example.com\\n\"",
+            "type \"https://mail.google.com/mail/?view=cm&to= ann.lee@example.com\\n\"",
+            "type \"Ann <ann.lee@example.com>\\n\"",
+            "type \"mail.google.com/mail/?view=cm&to=ann.lee@example.com&body=Hi there\"",
+        ] {
+            assert!(
+                letter
+                    .unasked("Email Ann Lee at example.com", &line(l), &page)
+                    .is_some(),
+                "{l}"
+            );
+        }
+        let compose = [page[0].clone(), to[0].clone()];
+        assert!(Floor::default().unasked("write to Ann", &typed, &compose).is_some());
+
+        // The address bar is not the page that was clicked before.
+        let mut floor = Floor::default();
+        floor.ran(&line("press #1"), &page);
+        assert!(floor.in_document());
+        assert!(
+            floor
+                .unasked(
+                    "Email Ann Lee at example.com",
+                    &line("type \"https://x.test/?to=ann.lee@example.com\""),
+                    &page
+                )
+                .is_some()
+        );
+        floor.ran(&line("press ctrl+l"), &page);
+        let link = line("type \"https://mail.google.com/mail/?view=cm&to=ann.lee@example.com\\n\"");
+        assert!(floor.unasked("Email Ann Lee at example.com", &link, &page).is_some());
+        let chat = [page[0].clone(), el(2, "field", "Message", 60)];
+        assert!(
+            floor
+                .unasked("open example.com", &line("type \"example.com\\n\""), &chat)
+                .is_none()
+        );
+
+        let question = "Send this message without a subject or text in the body?";
+        let dialog = [
+            el(1, "button", "OK", 0),
+            el(2, "button", "Cancel", 60),
+            el(3, "text", question, 200),
+        ];
+        let said = "Create blank documents in Word and Excel. Then send an email to ann@example.com";
+        for l in ["press #1", "click 10 10", "press return", "press space"] {
+            let on = |said: &str| Floor::default().unasked(said, &line(l), &dialog);
+            assert!(on(said).is_some_and(|why| why.contains("empty mail")), "{l}");
+            assert!(on("don't send an empty mail").is_some(), "{l}");
+            assert!(on("send an empty mail to ann@example.com").is_none(), "{l}");
+            assert!(on("send it without a subject").is_none(), "{l}");
+            assert!(on("send it with no subject").is_none(), "{l}");
+        }
+        assert!(Floor::default().unasked(said, &line("press #2"), &dialog).is_none());
     }
 
     #[test]
@@ -1261,5 +1568,50 @@ mod tests {
         ] {
             assert!(!may_paste(&cmd(l), &els), "{l}");
         }
+    }
+
+    #[test]
+    fn drag_on_a_row_or_risky_target_asks() {
+        let els = [
+            el(1, "row", "Report.docx", 0),
+            el(2, "button", "Trash", 200),
+            el(3, "slider", "Volume", 400),
+        ];
+        let d = |line: &str| Floor::default().unasked("open the folder", &cmd(line), &els);
+        assert!(d("drag 10 10 210 10").is_some());
+        assert!(d("drag 10 10 300 10").is_some());
+        assert!(
+            Floor::default()
+                .unasked("move Report.docx", &cmd("drag 10 10 300 10"), &els)
+                .is_none()
+        );
+        assert!(
+            Floor::default()
+                .unasked("move Report.docx", &cmd("drag 10 10 210 10"), &els)
+                .is_some()
+        );
+        assert!(d("drag 410 10 450 10").is_none());
+    }
+
+    #[test]
+    fn new_tab_and_mail_edge_cases() {
+        let page = [el(1, "document", "Mail", 0), el(2, "button", "New tab", 100)];
+        let mut f = Floor::default();
+        f.ran(&cmd("press #1"), &page);
+        assert!(f.in_document());
+        f.ran(&cmd("press #2"), &page);
+        assert!(!f.in_document());
+        let encoded = cmd("type \"Ann %3cann.lee@example.com%3e\"");
+        assert!(
+            unsaid_mail(
+                "Email Ann Lee at example.com",
+                encoded.args["text"].as_str().unwrap(),
+                Some(&page[0]),
+                &page
+            )
+            .is_some()
+        );
+        assert!(says_mail("Add Ann at example.com", "ann@example.com"));
+        assert!(says_mail("Forward to Ann at example.com", "ann@example.com"));
     }
 }

@@ -803,7 +803,7 @@ mod win {
             };
             let (fx, fy) = (f64::from(from.x), f64::from(from.y));
             let (tx, ty) = (left + x * w, top + y * h);
-            const STEPS: u32 = 24;
+            const STEPS: u32 = 10;
             for i in 1..=STEPS {
                 let t = f64::from(i) / f64::from(STEPS);
                 let t = t * t * (3.0 - 2.0 * t); // starts and ends gently

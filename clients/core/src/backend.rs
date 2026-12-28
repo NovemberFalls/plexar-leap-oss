@@ -78,11 +78,46 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// Whether `e` still represents the same element `el` from an earlier table.
+pub fn same_element(e: &AxElement, el: &AxElement) -> bool {
+    e.role == el.role
+        && (
+            e.title.as_ref(),
+            e.label.as_ref(),
+            e.placeholder.as_ref(),
+            e.id.as_ref(),
+        ) == (
+            el.title.as_ref(),
+            el.label.as_ref(),
+            el.placeholder.as_ref(),
+            el.id.as_ref(),
+        )
+        && (e.x - el.x).abs() <= 1
+        && (e.y - el.y).abs() <= 1
+        && (e.w - el.w).abs() <= 1
+        && (e.h - el.h).abs() <= 1
+}
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
+    /// Re-check one element from the last `tree` read before acting on it.
+    /// Default: re-reads the tree and matches with [`same_element`].
+    fn verify(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+        el: &AxElement,
+    ) -> Result<AxElement, String> {
+        let tree = self.tree(target, region, frame)?;
+        let (now, _) = crate::privacy::element_table(&tree, target, frame);
+        now.into_iter()
+            .find(|e| same_element(e, el))
+            .ok_or_else(|| "stale_target".into())
+    }
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;

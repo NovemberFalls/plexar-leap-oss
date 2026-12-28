@@ -915,29 +915,9 @@ impl<T: Transport> Client<T> {
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Re-read: the element must still be there with the same role, name and frame.
+        // Re-check just this element when the backend has a live handle.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
-            e.role == el.role
-                && (
-                    e.title.as_ref(),
-                    e.label.as_ref(),
-                    e.placeholder.as_ref(),
-                    e.id.as_ref(),
-                ) == (
-                    el.title.as_ref(),
-                    el.label.as_ref(),
-                    el.placeholder.as_ref(),
-                    el.id.as_ref(),
-                )
-                && (e.x - el.x).abs() <= 1
-                && (e.y - el.y).abs() <= 1
-                && (e.w - el.w).abs() <= 1
-                && (e.h - el.h).abs() <= 1
-        };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let current = self.b.ax.verify(target, m.region, m.frame, &el)?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,

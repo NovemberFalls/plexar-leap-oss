@@ -90,6 +90,9 @@ impl Planner for Noted<'_> {
     fn finished(&self) -> bool {
         self.planner.finished()
     }
+    fn blind(&self, windows: Option<&str>) -> bool {
+        self.planner.blind(windows)
+    }
     fn warm(&mut self) -> Result<(), String> {
         self.planner.warm()
     }

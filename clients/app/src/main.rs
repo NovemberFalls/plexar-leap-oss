@@ -27,6 +27,7 @@ use plexar_leap::quick::{self, First};
 use plexar_leap::remind;
 use plexar_leap::run::{Job, rest, run, warm};
 use plexar_leap::speaker::{self, Speaker};
+use plexar_leap::spelling;
 use plexar_leap::steps::{self, Steps};
 use plexar_leap::voice::{self, Heard};
 use serde_json::{Value, json};
@@ -829,7 +830,8 @@ fn split(app: &AppHandle, heard: &Receiver<Said>) {
             }
         }
         if let Some(before) = &before {
-            now.text = format!("{before} {}", now.text);
+            // A name can be spelled after the pause.
+            now.text = spelling::correct(&format!("{before} {}", now.text));
         }
         if now.over {
             last = Some((now.text.clone(), Instant::now()));
@@ -1028,7 +1030,10 @@ fn hear(
         voice::is_stop(said) || (sent.get() && last.is_some_and(voice::is_stop))
     };
     let long = RefCell::new(voice::Long::default());
-    let words = |sound: &[f32]| long.borrow_mut().text(sound, &mut |part| leap.text(part, false));
+    let words = |sound: &[f32]| {
+        let said = long.borrow_mut().text(sound, &mut |part| leap.text(part, false))?;
+        Ok::<_, String>(spelling::correct(&said))
+    };
     if on(&leap.always) {
         let mic = match mic {
             Some(m) => m,
@@ -1179,8 +1184,12 @@ fn hear(
     let mut talk = Talk::default();
     let mut started = false;
     let sound = voice::Mic::open()?.while_held(&held, &mut level, &mut |sound| {
-        // Elsewhere the held key still counts as the user taking over.
-        let Some(said) = words(sound).ok().filter(|_| cfg!(windows)) else {
+        // Elsewhere the held key still counts as the user taking over. Asked first: a look at the sound takes seconds
+        // there, and the key is not seen to go up meanwhile.
+        if !cfg!(windows) {
+            return false;
+        }
+        let Ok(said) = words(sound) else {
             return false;
         };
         if splits {

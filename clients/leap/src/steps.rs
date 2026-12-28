@@ -10,6 +10,7 @@ Write the steps that are not started yet, in the order they must happen, one per
 
 - One step per thing they want: "open Chrome and put it on the right" is two steps. A step is what they want, not how it is done: never write single clicks or keys, never add a step they did not ask for.
 - Keep every name, number and wish. Say in each step which app or website it is about, when they said it or it is clear: "write hello world in Word", not "write hello world". Words like "it" or "there" that are about something before this request stay as they are.
+- Copy a mail address exactly as they said it, and never make one up from a name: "to Ann Lee at example.com" stays as it is.
 - Finding something out and then writing it somewhere is one step: "write the highs and lows of QQQ for the last week in Excel". So is composing and sending one message, with everything they said about it.
 - A question, a game or a thing to build is one step, in their own words.
 - "On the right", "at the top" or "where it says Ana" can also tell WHERE to look: "on the right hand side go to the computers and click on Ana" is one step: in the window on the right, click on Ana under computers. Only when they want a window placed it is: put Chrome on the right.
@@ -105,7 +106,31 @@ pub fn places(said: &str) -> bool {
     let one = !said
         .trim_end_matches(['.', '!', '?', ' '])
         .contains(['.', '!', '?', ',', ';']);
-    one && single(rest) && verbs.contains(&rest.split(' ').next().unwrap_or(""))
+    let verb = rest.split(' ').next().unwrap_or("");
+    let wheres = [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "center",
+        "middle",
+        "half",
+        "side",
+        "corner",
+        "screen",
+        "fullscreen",
+        "display",
+        "monitor",
+        "bigger",
+        "smaller",
+        "larger",
+        "wider",
+        "taller",
+    ];
+    // "Put these prices in Excel" is not about a window, and "make this video full screen" is about a part of one.
+    let inside = ["video", "movie", "player", "picture", "image", "photo", "text", "font"];
+    let window = !matches!(verb, "put" | "move" | "snap" | "make") || rest.split(' ').any(|w| wheres.contains(&w));
+    one && single(rest) && verbs.contains(&verb) && window && !rest.split(' ').any(|w| inside.contains(&w))
 }
 
 /// `new`, said just after `before`, is still the same request: people pause in the middle of a sentence.
@@ -134,6 +159,8 @@ pub fn lost(said: &str, steps: &[String]) -> bool {
             && word.len() > 2
             && word.starts_with(char::is_uppercase)
             && !w.contains(['\'', '\u{2019}'])
+            // "Google Chrome" is Chrome.
+            && !matches!(word, "Google" | "Microsoft")
             && !steps.contains(&plain(word))
     })
 }
@@ -196,12 +223,14 @@ impl Steps {
     }
 }
 
+/// Before the user's own words; the step in front of it was written by a model.
+pub(crate) const PART_OF: &str = "This is one step of what the user said: ";
 pub(crate) const OTHERS: &str = ". The other steps are done separately, before and after";
 
 /// One step for the planner that drives, with what it is a part of.
 pub fn part(step: &str, said: &str) -> String {
     format!(
-        "{}\nThis is one step of what the user said: {}{OTHERS} \
+        "{}\n{PART_OF}{}{OTHERS} \
          this one: do only this step, then write done.",
         json!(step),
         json!(said)
@@ -304,6 +333,11 @@ mod tests {
         }
         assert!(places("and put the computers on the right"));
         assert!(!places("click on connect on the right"));
+        assert!(!places("Put these prices in Excel"));
+        assert!(!places("Move this email to Archive"));
+        assert!(!places("Make this video full screen"));
+        assert!(places("Make this window bigger"));
+        assert!(!lost("Please open Google Chrome", &["open Chrome".to_string()]));
         assert!(!places("put Chrome on the left and open Gmail"));
         assert!(!places("Put Chrome on the left. Open Gmail."));
     }

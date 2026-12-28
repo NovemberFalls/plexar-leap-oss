@@ -127,6 +127,8 @@ struct TurnLog {
     look: bool,
     /// Something was drawn, or typed where it cannot be read back: only a new picture shows how it came out.
     unseen: bool,
+    /// `read`, `wait` or background numbers ran: an unchanged screen is expected.
+    waited: bool,
     /// End the task.
     end: Option<String>,
 }
@@ -335,9 +337,11 @@ impl<U: Ui> Engine<U> {
     }
 
     /// A frame of a screen that has stopped changing (or `SETTLE` is over).
-    fn settled_frame(&mut self) -> Result<(), String> {
+    fn settled_frame(&mut self, fresh: bool) -> Result<(), String> {
         let until = Instant::now() + SETTLE;
-        self.frame(false)?;
+        if fresh {
+            self.frame(false)?;
+        }
         loop {
             let last = std::mem::take(&mut self.look.jpeg);
             std::thread::sleep(Duration::from_millis(40));
@@ -453,7 +457,13 @@ impl<U: Ui> Engine<U> {
         }
         let mut idle = 0;
         let begun = Instant::now();
-        self.frame(true)?;
+        self.frame(!planner.blind(None))?;
+        if planner.blind(None) {
+            let (windows, _) = self.windows_text(planner.grid());
+            if !planner.blind(Some(&windows)) {
+                self.frame(true)?;
+            }
+        }
         self.looked = begun.elapsed();
         for turn in 1u32.. {
             if self.limited && turn > MAX_TURNS {
@@ -537,22 +547,24 @@ impl<U: Ui> Engine<U> {
             notes = log.notes;
             let begun = Instant::now();
             if log.clicked {
+                std::thread::sleep(Duration::from_millis(25));
                 self.frame(false)?;
                 while self.look.jpeg == before.0 && begun.elapsed() < REACT {
                     std::thread::sleep(Duration::from_millis(60));
                     self.frame(false)?;
                 }
             }
-            self.settled_frame()?;
+            self.settled_frame(!log.clicked)?;
             self.looked = begun.elapsed();
             let same = |look: &Look| (&look.jpeg, &look.elements) == (&before.0, &before.1);
-            if same(&self.look) {
+            let expected_same = log.waited && !log.clicked && !log.moved && !log.unseen;
+            if !expected_same && same(&self.look) {
                 idle += 1;
                 notes.push("The screen did not change.".into());
                 if idle >= MAX_IDLE_TURNS {
                     return Err(format!("stuck: nothing changed for {idle} turns"));
                 }
-            } else {
+            } else if !expected_same {
                 idle = 0;
             }
         }
@@ -921,6 +933,7 @@ impl<U: Ui> Engine<U> {
         match answers::run(line, &self.seen) {
             Ok(found) => {
                 log.ran += 1;
+                log.waited = true;
                 self.ui.line(format!("  ok      {short}"));
                 let shown = if found.panel.is_some() {
                     " The user sees it beside the screen."
@@ -954,6 +967,7 @@ impl<U: Ui> Engine<U> {
             return;
         }
         log.ran += 1;
+        log.waited = true;
         // Whatever follows was written without knowing the text.
         log.skip = true;
         match self
@@ -1306,7 +1320,10 @@ impl<U: Ui> Engine<U> {
             }))
             .or_else(|| points(c).next()),
         };
-        if let (Mode::Drive, Some((x, y)), Some(d)) = (self.mode, at, &mut self.desktop) {
+        // Text in a field shows by itself where it goes.
+        if c.verb != "el_type"
+            && let (Mode::Drive, Some((x, y)), Some(d)) = (self.mode, at, &mut self.desktop)
+        {
             d.point(self.look.view, x / w, y / h);
         }
         let Some(mut result) = self.post(c, confirmed, log)? else {
@@ -1332,6 +1349,16 @@ impl<U: Ui> Engine<U> {
             && let (Some(quote), Some((x, y))) = (c.raw.find('"'), at)
             && !(self.desktop.as_deref()).is_some_and(|d| d.is_leap(self.look.view, x / w, y / h))
         {
+            // The rules saw a line about the page, not a click on what is in its middle.
+            let mut args = c.args.clone();
+            args.insert("x".into(), (x as i64).into());
+            args.insert("y".into(), (y as i64).into());
+            let click = Command::new("click", args, &c.raw, c.index);
+            if let Some(why) = self.floor.unasked(&self.said, &click, &self.look.elements)
+                && !self.allowed(&format!("click {x:.0} {y:.0}"), &why, false, false, log)?
+            {
+                return Ok(());
+            }
             let text = format!("type {}", &c.raw[quote..]);
             for (verb, raw) in [
                 ("click", format!("click {x:.0} {y:.0}")),
@@ -1374,7 +1401,11 @@ impl<U: Ui> Engine<U> {
                 log.notes.push(format!("Ran: {}", shown(&c.raw)));
                 self.floor.ran(c, &self.look.elements);
                 let typed = c.args.get("text").and_then(Value::as_str);
-                if let (Mode::Drive, "type", Some(typed), Some(d)) = (self.mode, c.verb.as_str(), typed, &self.desktop)
+                // The line break sent it away or left the field: there is nothing before the cursor to wait for.
+                if c.verb == "type" && typed.is_some_and(|t| t.ends_with('\n')) && !self.floor.in_document() {
+                    log.unseen = true;
+                } else if let (Mode::Drive, "type", Some(typed), Some(d)) =
+                    (self.mode, c.verb.as_str(), typed, &self.desktop)
                     && let Err(there) = d.arrived(typed)
                 {
                     log.unseen = true;

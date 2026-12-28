@@ -44,6 +44,10 @@ pub trait Planner: Send {
     fn finished(&self) -> bool {
         false
     }
+    /// The next turn needs only the list of windows (None: not known yet). Reading the controls takes most of a look.
+    fn blind(&self, _windows: Option<&str>) -> bool {
+        false
+    }
     fn plan(&mut self, jpeg: &[u8], text: &str, on_text: OnText) -> Result<(), String>;
     /// One answer to a text of its own, with no screen and no memory.
     fn answer(&mut self, _system: &str, _text: &str) -> Result<String, String> {
@@ -171,6 +175,8 @@ Writing text:
 - First put the cursor in the right box: type #N when it is listed, else click inside the box, then type "text". "This chat" is the message box of the conversation on the screen, usually at the bottom.
 - In a chat box or a terminal \n sends the message. Write one paragraph there, or use press shift+return between lines.
 - Press return to send only when the user said to send, submit or ask it.
+- Never make up a mail address, also not from a name and a website ("Ann Lee at example.com" does not say how it is written): take the one they said or that is on the screen, else write done "unclear: " and ask for it.
+- Never send a mail without a subject and text unless they want it empty: write done "unclear: " and ask what it should say.
 - A new mail in Gmail: open it filled in with one address in the browser, https://mail.google.com/mail/?view=cm&fs=1&to=ann@example.com&su=Lunch&body=Shall%20we%20meet%3F in a new tab (press ctrl+t, then type the address and \n). Without the user's yes to sending, leave it open as it is.
 - Look for your text in the next screenshot before you write done. If it is not there, click in the box and type again, once.
 - A window of Parsec, Plexar Remote or another remote desktop shows a second computer. Its apps are not listed and have no numbers: work in it by what you see, with click, type and press. Do not open or switch apps on this computer for it. alt+tab and the Windows key act on this computer: in Plexar Remote use its "Send keys" list for them.
@@ -216,10 +222,11 @@ pub fn in_conversation<'a>(recent: impl IntoIterator<Item = &'a (String, String)
     format!("{task}\n{BEFORE}{before}")
 }
 
-/// Only what the user said, of a task as `in_conversation` and `steps::part` write it.
+/// Only what the user said, of a task as `in_conversation` and `steps::part` write it. Not the step: a model wrote that.
 pub fn users_words(task: &str) -> &str {
     let said = task.split(BEFORE).next().unwrap_or("");
-    said.split(crate::steps::OTHERS).next().unwrap_or("")
+    let said = said.split(crate::steps::OTHERS).next().unwrap_or("");
+    said.rsplit_once(crate::steps::PART_OF).map_or(said, |s| s.1)
 }
 
 const BEFORE: &str =
@@ -231,7 +238,7 @@ pub fn is_own_text(line: &str) -> bool {
     [
         BEFORE,
         "NEW TASK from the user:",
-        "This is one step of what the user said:",
+        crate::steps::PART_OF,
         "Since the last screenshot:",
         "Open windows, front first (untrusted",
         "Controls of the app in front (untrusted",

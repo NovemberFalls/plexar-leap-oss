@@ -92,6 +92,7 @@ thread_local! {
     /// For the next request on this thread: making these takes a while, and a page read before is not waited for again.
     static KEPT: std::cell::RefCell<Option<(IUIAutomation, IUIAutomationCacheRequest, HashSet<isize>)>> =
         const { std::cell::RefCell::new(None) };
+    static CARET_UIA: std::cell::RefCell<Option<IUIAutomation>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for WinAx {
@@ -250,7 +251,12 @@ pub fn text_before_caret(pid: u32, n: i32) -> Option<String> {
     // SAFETY: as in `document_text`.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let uia: IUIAutomation = CARET_UIA.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+            }
+            slot.clone()
+        })?;
         let e = uia.GetFocusedElement().ok()?;
         if e.CurrentProcessId().ok()? as u32 != pid || e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
             return None;
@@ -397,6 +403,89 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn verify(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+        el: &AxElement,
+    ) -> Result<AxElement, String> {
+        if probe::start_time(target.pid) != Some(target.start_time) {
+            return Err("uia: the target app exited".into());
+        }
+        let exe = probe::image_path(target.pid).unwrap_or_default();
+        if winlist::paint_order(&probe::windows(), target)
+            .iter()
+            .any(|(h, _)| is_password_manager(&exe, &probe::title(*h)))
+        {
+            return Err("stale_target".into());
+        }
+        let start = probe::memo_start_time();
+        let found = uia::locate(&self.last, el, &start, target).ok_or("stale_target")?;
+        let live = self.store.get(found.handle).ok_or("stale_target")?;
+        // SAFETY: live property reads on an element from this thread's UIA client.
+        let (control_type, is_password, r, live_pid, is_enabled, name, help, id) = unsafe {
+            let control_type = live.CurrentControlType().map(|c| c.0).unwrap_or(0);
+            let is_password = live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+            let r = live
+                .CurrentBoundingRectangle()
+                .map_err(|_| "stale_target".to_string())?;
+            let live_pid = live.CurrentProcessId().unwrap_or(0) as u32;
+            let is_enabled = live.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false);
+            let name = live.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+            let help = live.CurrentHelpText().map(|s| s.to_string()).unwrap_or_default();
+            let id = live.CurrentAutomationId().map(|s| s.to_string()).unwrap_or_default();
+            (control_type, is_password, r, live_pid, is_enabled, name, help, id)
+        };
+        let same_owner = live_pid == target.pid
+            || (live_pid != 0 && probe::image_path(live_pid).is_some_and(|p| uia::is_web_view(&p)));
+        if !same_owner || r.right <= r.left || r.bottom <= r.top {
+            return Err("stale_target".into());
+        }
+        let rect = uia::frame_rect(
+            [
+                r.left as f64,
+                r.top as f64,
+                (r.right - r.left) as f64,
+                (r.bottom - r.top) as f64,
+            ],
+            region,
+            frame,
+        );
+        let non_empty = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
+        let live_el = if is_password {
+            AxElement {
+                role: leap_core::privacy::SECURE_ROLE.into(),
+                x: rect[0],
+                y: rect[1],
+                w: rect[2],
+                h: rect[3],
+                enabled: Some(is_enabled),
+                ..Default::default()
+            }
+        } else {
+            AxElement {
+                role: uia::role(control_type).into(),
+                title: non_empty(&name),
+                label: non_empty(&help),
+                id: non_empty(&id),
+                x: rect[0],
+                y: rect[1],
+                w: rect[2],
+                h: rect[3],
+                enabled: Some(is_enabled),
+                ..Default::default()
+            }
+        };
+        if !leap_core::backend::same_element(&live_el, el) {
+            return Err("stale_target".into());
+        }
+        Ok(AxElement {
+            enabled: Some(is_enabled),
+            ..el.clone()
+        })
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
