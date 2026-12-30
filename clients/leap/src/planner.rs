@@ -178,6 +178,8 @@ Writing text:
 - Never make up a mail address, also not from a name and a website ("Ann Lee at example.com" does not say how it is written): take the one they said or that is on the screen, else write done "unclear: " and ask for it.
 - Never send a mail without a subject and text unless they want it empty: write done "unclear: " and ask what it should say.
 - A new mail in Gmail: open it filled in with one address in the browser, https://mail.google.com/mail/?view=cm&fs=1&to=ann@example.com&su=Lunch&body=Shall%20we%20meet%3F in a new tab (press ctrl+t, then type the address and \n). Without the user's yes to sending, leave it open as it is.
+- When the user spells out part of a name or mail address ("Foord is spelled F O O R D"), put that exact spelling into the name or address they are correcting (annaford@example.com becomes annafoord@example.com); never retype the old spelling from earlier turns.
+- To change a field that already has text, click or press #N on that field, press ctrl+a, press backspace, then type the new text (in Gmail's To box a finished address is a chip: click the To area or chip, press backspace to remove the wrong chip, then type the corrected address and \n; never type a recipient into Subject).
 - Look for your text in the next screenshot before you write done. If it is not there, click in the box and type again, once.
 - A window of Parsec, Plexar Remote or another remote desktop shows a second computer. Its apps are not listed and have no numbers: work in it by what you see, with click, type and press. Do not open or switch apps on this computer for it. alt+tab and the Windows key act on this computer: in Plexar Remote use its "Send keys" list for them.
 

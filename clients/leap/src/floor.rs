@@ -660,10 +660,15 @@ fn unsaid_mail(said: &str, typed: &str, into: Option<&AxElement>, els: &[AxEleme
     if into.is_some_and(|e| e.role == "document") && !writes_mail && text {
         return None;
     }
-    let shown: Vec<String> = (els.iter())
-        .flat_map(|e| [words(e), e.value.clone().unwrap_or_default()])
-        .flat_map(|text| mails(&text))
-        .collect();
+    let own = |e: &AxElement| {
+        [&e.title, &e.label, &e.placeholder, &e.help, &e.id, &e.value]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let shown: Vec<String> = els.iter().flat_map(|e| mails(&own(e))).collect();
     (found.into_iter()).find(|m| !shown.contains(m) && !says_mail(said, m))
 }
 
@@ -1613,5 +1618,30 @@ mod tests {
         );
         assert!(says_mail("Add Ann at example.com", "ann@example.com"));
         assert!(says_mail("Forward to Ann at example.com", "ann@example.com"));
+    }
+
+    #[test]
+    fn dialog_text_does_not_authorize_unsaid_mail() {
+        let mut subject = el(1, "field", "Subject", 0);
+        subject.dialog = Some("Compose ann@example.com".into());
+        assert_eq!(
+            unsaid_mail(
+                "You got the email wrong. Foord is spelled F O O R D.",
+                "ann@example.com",
+                Some(&subject),
+                std::slice::from_ref(&subject),
+            ),
+            Some("ann@example.com".into())
+        );
+        subject.value = Some("ann@example.com".into());
+        assert_eq!(
+            unsaid_mail(
+                "You got the email wrong. Foord is spelled F O O R D.",
+                "ann@example.com",
+                Some(&subject),
+                std::slice::from_ref(&subject),
+            ),
+            None
+        );
     }
 }

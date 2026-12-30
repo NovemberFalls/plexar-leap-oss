@@ -534,14 +534,18 @@ impl Accessibility for WinAx {
                     .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
                     .and_then(|p| p.DoDefaultAction()),
                 UiaAct::Focus => live.SetFocus(),
-                UiaAct::SetValue(v) => live
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
+                UiaAct::SetValue { value, focus } => {
+                    if *focus {
+                        let _ = live.SetFocus();
+                    }
+                    live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .and_then(|p| p.SetValue(&BSTR::from(value.as_str())))
+                }
             }
         }
         .map_err(err("act"))?;
         // Leap: an app can accept SetValue and ignore it. Say so instead of ok.
-        if let UiaAct::SetValue(want) = &act {
+        if let UiaAct::SetValue { value: want, .. } = &act {
             let plain = |s: &str| s.chars().filter(|c| !matches!(c, '\r' | '\n')).collect::<String>();
             let landed = (0..10).any(|i| {
                 std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 0 } else { 30 }));

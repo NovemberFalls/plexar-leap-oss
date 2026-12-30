@@ -57,26 +57,69 @@ fn spelled(said: &str) -> String {
         let words: Vec<String> = p.iter().skip(1).step_by(2).map(|w| w.to_lowercase()).collect();
         let (first, last) = (start / 2, end / 2);
         let name = words[first..=last].concat();
-        // The name is there as it is spelled, so one that is only like it is somebody else.
-        if last - first < 2 || words.contains(&name) {
+        if last - first < 2 {
             continue;
         }
         // The nearest word that is not part of "his last name is ..., which is": the spelling explains only that one.
         let Some(at) = (0..first).rev().find(|i| !EXPLAINS.contains(&words[*i].as_str())) else {
             continue;
         };
-        let misheard = &words[at];
+        let misheard = words[at].clone();
+        let name_len = name.chars().count();
+        let max_dist = if name_len <= 4 { 1 } else { 2 };
+        let min_suf = name_len.saturating_sub(1).max(3);
+        let name_first = name.chars().next();
+        // Also fix a matching surname suffix in a compound email local-part (e.g. "annaford@..."),
+        // even when speech recognition already heard the standalone word as spelled ("Foord is spelled F O O R D").
+        if !words.contains(&name) || (misheard == name && name_len >= 4) {
+            for (i, w) in words.iter().enumerate() {
+                let is_mail_local = p.get(i * 2 + 2).is_some_and(|sep| sep.starts_with('@'));
+                if !is_mail_local || w.ends_with(&name) {
+                    continue;
+                }
+                let cut = w.char_indices().find_map(|(byte, ch)| {
+                    let suf = &w[byte..];
+                    let suf_len = suf.chars().count();
+                    let ok = suf_len >= min_suf
+                        && Some(ch) == name_first
+                        && distance(suf, &name) > 0
+                        && distance(suf, &name) <= max_dist
+                        && (misheard == name || suf == misheard);
+                    ok.then_some(byte)
+                });
+                if let Some(byte) = cut {
+                    let word = &mut p[i * 2 + 1];
+                    let upper = word[byte..].chars().next().is_some_and(char::is_uppercase);
+                    let mut letters = name.chars();
+                    let repl = if upper {
+                        letters
+                            .next()
+                            .into_iter()
+                            .flat_map(char::to_uppercase)
+                            .chain(letters)
+                            .collect()
+                    } else {
+                        name.clone()
+                    };
+                    word.replace_range(byte.., &repl);
+                }
+            }
+        }
+        // The name is there as it is spelled, so one that is only like it is somebody else.
+        if words.contains(&name) {
+            continue;
+        }
         // Short names are close to many words, and a capital that begins a sentence tells nothing: "Use U.S.A. settings".
         let short = last - first == 2;
         if misheard.chars().count() < 3
-            || misheard.chars().next() != name.chars().next()
-            || distance(misheard, &name) > if name.chars().count() <= 4 { 1 } else { 2 }
+            || misheard.chars().next() != name_first
+            || distance(&misheard, &name) > max_dist
             || (short
                 && (!p[at * 2 + 1].starts_with(char::is_uppercase) || at == 0 || p[at * 2].contains(['.', '!', '?'])))
         {
             continue;
         }
-        for (i, _) in words.iter().enumerate().filter(|(_, w)| *w == misheard) {
+        for (i, _) in words.iter().enumerate().filter(|(_, w)| *w == &misheard) {
             let word = &mut p[i * 2 + 1];
             let mut letters = name.chars();
             *word = if word.starts_with(char::is_uppercase) {

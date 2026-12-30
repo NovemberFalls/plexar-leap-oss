@@ -131,6 +131,8 @@ struct TurnLog {
     waited: bool,
     /// End the task.
     end: Option<String>,
+    /// Full planner reply streamed for this turn.
+    reply: String,
 }
 
 pub struct Engine<U: Ui> {
@@ -171,6 +173,8 @@ pub struct Engine<U: Ui> {
     seen: String,
     /// Mail domains the planner was already asked about in this task.
     doubted: Vec<String>,
+    /// Trimmed reply of the previous turn, for catching blinking-cursor loops.
+    last_reply: String,
 }
 
 /// This note says that a window got its place, and a window line says itself whether it worked.
@@ -214,6 +218,7 @@ impl<U: Ui> Engine<U> {
             doubted: Vec::new(),
             last_click: Default::default(),
             many: false,
+            last_reply: String::new(),
         }
     }
 
@@ -439,6 +444,7 @@ impl<U: Ui> Engine<U> {
         self.stepped_aside = false;
         self.clicks.clear();
         self.last_click = Default::default();
+        self.last_reply.clear();
         let asked = task.lines().next().unwrap_or("").to_lowercase();
         self.many = [" times", "until", "keep ", "every", " all "]
             .iter()
@@ -556,16 +562,28 @@ impl<U: Ui> Engine<U> {
             }
             self.settled_frame(!log.clicked)?;
             self.looked = begun.elapsed();
-            let same = |look: &Look| (&look.jpeg, &look.elements) == (&before.0, &before.1);
+            let same_reply =
+                !self.many && log.ran > 0 && !log.reply.trim().is_empty() && log.reply.trim() == self.last_reply;
+            let same = |look: &Look| {
+                (&look.jpeg, &look.elements) == (&before.0, &before.1)
+                    || (same_reply && !look.elements.is_empty() && look.elements == before.1)
+            };
             let expected_same = log.waited && !log.clicked && !log.moved && !log.unseen;
             if !expected_same && same(&self.look) {
                 idle += 1;
-                notes.push("The screen did not change.".into());
+                notes.push(if same_reply {
+                    "The screen did not change. Do not repeat the same lines.".into()
+                } else {
+                    "The screen did not change.".into()
+                });
                 if idle >= MAX_IDLE_TURNS {
                     return Err(format!("stuck: nothing changed for {idle} turns"));
                 }
             } else if !expected_same {
                 idle = 0;
+            }
+            if !log.reply.trim().is_empty() {
+                self.last_reply = log.reply.trim().to_string();
             }
         }
         Err(format!("stopped after {MAX_TURNS} turns without finishing"))
@@ -596,6 +614,7 @@ impl<U: Ui> Engine<U> {
         planner.plan(&jpeg, text, &mut |chunk| {
             if !chunk.is_empty() {
                 first.get_or_insert(begun.elapsed());
+                log.reply.push_str(chunk);
             }
             open.push_str(chunk);
             while let Some(i) = open.find('\n') {
@@ -1053,7 +1072,7 @@ impl<U: Ui> Engine<U> {
             Ok(what) => {
                 self.ui.line(format!("  ok      {line}"));
                 log.notes.push(format!("Ran: {line} ({what})"));
-                self.again(line.into(), log);
+                self.again(line.into(), line.into(), log);
             }
             Err(e) => {
                 self.ui.line(format!("  failed  {line} ({e})"));
@@ -1378,14 +1397,22 @@ impl<U: Ui> Engine<U> {
         }
         log.ran += 1;
         log.clicked |= matches!(c.verb.as_str(), "click" | "double" | "el_press" | "press");
-        if matches!(c.verb.as_str(), "click" | "el_press") {
-            let what = self
-                .look
-                .elements
-                .iter()
-                .find(|e| c.verb == "el_press" && e.n.is_some_and(|n| i64::from(n) == c.int("el")));
-            let what = what.and_then(|e| e.title.as_ref().or(e.label.as_ref()));
-            self.again(what.map_or_else(|| c.raw.clone(), |w| format!("press {w}")), log);
+        if matches!(c.verb.as_str(), "click" | "el_press" | "type" | "el_type") && !self.many {
+            let (key, label) = match c.verb.as_str() {
+                "click" | "el_press" => {
+                    let what = self
+                        .look
+                        .elements
+                        .iter()
+                        .find(|e| c.verb == "el_press" && e.n.is_some_and(|n| i64::from(n) == c.int("el")));
+                    let label = what
+                        .and_then(|e| e.title.as_ref().or(e.label.as_ref()))
+                        .map_or_else(|| c.raw.clone(), |w| format!("press {w}"));
+                    (label.clone(), label)
+                }
+                _ => (c.raw.clone(), shown(&c.raw)),
+            };
+            self.again(key, label, log);
         }
         match result {
             Ok(_) => {
@@ -1429,15 +1456,15 @@ impl<U: Ui> Engine<U> {
     }
 
     /// Count what is often tried in a loop, and break the loop.
-    fn again(&mut self, what: String, log: &mut TurnLog) {
-        let times = self.clicks.entry(what.clone()).or_default();
+    fn again(&mut self, key: String, label: String, log: &mut TurnLog) {
+        let times = self.clicks.entry(key).or_default();
         *times += 1;
-        if *times == SAME[0] || (what.starts_with("window") && *times > 1) {
+        if *times == SAME[0] || (label.starts_with("window") && *times > 1) {
             log.notes.push(format!(
-                "You did {what} {times} times in this task. Do not repeat it: go on with the task, or do it another way."
+                "You did {label} {times} times in this task. Do not repeat it: go on with the task, or do it another way."
             ));
         }
-        if self.limited && *times >= SAME[1] {
+        if (self.limited || !self.many) && *times >= SAME[1] {
             log.end = Some(format!("stuck: did the same thing {times} times"));
         }
     }

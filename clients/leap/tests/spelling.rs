@@ -87,3 +87,30 @@ fn other_words_stay_as_they_are() {
         assert_eq!(correct(said), said);
     }
 }
+
+#[test]
+fn compound_mail_address_takes_spelled_part() {
+    for (heard, meant) in [
+        (
+            "Email annaford@example.com. Ford is spelled F O O R D.",
+            "Email annafoord@example.com. Foord is spelled F O O R D.",
+        ),
+        (
+            "Email annaford@example.com. Foord is spelled F O O R D.",
+            "Email annafoord@example.com. Foord is spelled F O O R D.",
+        ),
+        // Short 3-letter spellings must not rewrite unrelated local-parts.
+        (
+            "Email jason@example.com. Jon is spelled J-O-N.",
+            "Email jason@example.com. Jon is spelled J-O-N.",
+        ),
+        // Unrelated suffix length mismatch must stay untouched.
+        (
+            "Email annafor@example.com. Foord is spelled F O O R D.",
+            "Email annafor@example.com. Foord is spelled F O O R D.",
+        ),
+    ] {
+        assert_eq!(correct(heard), meant);
+        assert_eq!(correct(meant), meant, "idempotent");
+    }
+}

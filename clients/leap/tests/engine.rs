@@ -954,3 +954,110 @@ fn read_and_wait_do_not_count_as_idle_turns() {
         assert!(!p.contains("The screen did not change."), "{p}");
     }
 }
+
+#[test]
+fn repeating_typing_with_blinking_frame_stops() {
+    use leap_core::backend::{Capture, Frame, Word};
+    use leap_core::privacy::CapturePlan;
+    use leap_core::protocol::DisplayInfo;
+
+    struct BlinkingCapture {
+        inner: Box<dyn Capture>,
+        flip: bool,
+    }
+    impl Capture for BlinkingCapture {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.inner.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.inner.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<leap_core::privacy::WindowInfo> {
+            self.inner.windows()
+        }
+        fn password_manager_windows(&self) -> Vec<[f64; 4]> {
+            self.inner.password_manager_windows()
+        }
+        fn words(&mut self, display: u32, plan: &CapturePlan) -> Vec<Word> {
+            self.inner.words(display, plan)
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            let mut f = self.inner.grab(display, plan)?;
+            self.flip = !self.flip;
+            if self.flip {
+                f.jpeg.push(0);
+            }
+            Ok(f)
+        }
+    }
+
+    struct UnlimitedScript {
+        prompts: Sender<String>,
+    }
+    impl Planner for UnlimitedScript {
+        fn name(&self) -> String {
+            "unlimited".into()
+        }
+        fn recipient(&self) -> Option<String> {
+            None
+        }
+        fn limited(&self) -> bool {
+            false
+        }
+        fn plan(&mut self, jpeg: &[u8], text: &str, on_text: OnText) -> Result<(), String> {
+            assert!(!jpeg.is_empty());
+            let _ = self.prompts.send(text.into());
+            on_text("press ctrl+a\npress delete\ntype \"same\"\n");
+            Ok(())
+        }
+    }
+
+    let (mut backends, desk) = fakes::backends(Some(FAKE_TARGET));
+    backends.capture = Box::new(BlinkingCapture {
+        inner: backends.capture,
+        flip: false,
+    });
+    *desk.tree.borrow_mut() = vec![node("field", "Subject", 200)];
+    let mut cfg = ClientConfig::new("test");
+    cfg.platform = Some("windows".into());
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: FAKE_TARGET,
+        name: "app".into(),
+    };
+    let (a, b) = mem_pair();
+    let shared = Shared::default();
+    let (prompt_tx, prompts) = channel();
+    let (ask_tx, _asked) = channel();
+    let (out_tx, out): (_, Receiver<Result<String, String>>) = channel();
+    let engine_shared = shared.clone();
+    let engine = std::thread::spawn(move || {
+        let mut script = UnlimitedScript { prompts: prompt_tx };
+        let mut e = Engine::new(b, Say(Answer::Yes, ask_tx), engine_shared, Mode::Drive, true, None);
+        e.accept().unwrap();
+        let _ = out_tx.send(e.run(&mut script, "fix the email"));
+    });
+    let mut c = Client::new(cfg, a, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    let outcome = loop {
+        if c.pump(Duration::from_millis(2)).is_err() {
+            break out.recv().unwrap();
+        }
+        if shared.want_frame.swap(false, Ordering::Relaxed) {
+            c.capture(shared.controls.load(Ordering::Relaxed)).unwrap();
+        }
+        if let Ok(o) = out.try_recv() {
+            break o;
+        }
+    };
+    engine.join().unwrap();
+    let prompts: Vec<String> = prompts.try_iter().collect();
+    assert!(outcome.as_ref().is_err_and(|e| e.starts_with("stuck:")), "{outcome:?}");
+    assert!(prompts.len() <= 6, "stopped in {} turns: {prompts:?}", prompts.len());
+    assert!(
+        prompts.iter().any(|p| p.contains("The screen did not change.")),
+        "{prompts:?}"
+    );
+}

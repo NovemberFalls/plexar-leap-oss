@@ -317,8 +317,11 @@ pub enum UiaAct {
     /// LegacyIAccessiblePattern.DoDefaultAction: the last press fallback.
     DefaultAction,
     Focus,
-    /// ValuePattern.SetValue with the whole new value.
-    SetValue(String),
+    /// ValuePattern.SetValue with the whole new value, optionally focusing first in Drive mode.
+    SetValue {
+        value: String,
+        focus: bool,
+    },
 }
 
 impl UiaAct {
@@ -327,7 +330,7 @@ impl UiaAct {
         match self {
             UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => "ax-press",
             UiaAct::Focus => "ax-focus",
-            UiaAct::SetValue(_) => "ax-value",
+            UiaAct::SetValue { .. } => "ax-value",
         }
     }
 }
@@ -381,7 +384,10 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press => return Err("bad_command: element has no press action".into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
-            UiaAct::SetValue(format!("{current}{text}"))
+            UiaAct::SetValue {
+                value: format!("{current}{text}"),
+                focus: !background,
+            }
         }
         AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
     })
@@ -668,9 +674,24 @@ mod tests {
         assert_eq!(plan_act(field, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
         let insert = AxAction::Insert("lo".into());
         let set = plan_act(field, &insert, Some("hel"), false).unwrap();
-        assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
+        assert_eq!(
+            (set.via(), set),
+            (
+                "ax-value",
+                UiaAct::SetValue {
+                    value: "hello".into(),
+                    focus: true,
+                }
+            )
+        );
         let empty = plan_act(field, &insert, Some(""), false).unwrap();
-        assert_eq!(empty, UiaAct::SetValue("lo".into()));
+        assert_eq!(
+            empty,
+            UiaAct::SetValue {
+                value: "lo".into(),
+                focus: true,
+            }
+        );
         assert!(plan_act(field, &insert, None, false).is_err());
         assert!(plan_act(pw, &AxAction::Insert("secret".into()), Some(""), false).is_err());
         assert_eq!(plan_act(pw, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
@@ -772,13 +793,42 @@ mod tests {
         assert!(err.starts_with("background_focus"), "{err}");
         let err = plan_act(&field, &AxAction::Press, None, true).unwrap_err();
         assert!(err.starts_with("background_focus"), "{err}");
-        // Invoke and SetValue still run in Background.
+        // Invoke and SetValue still run in Background without focusing.
         assert_eq!(plan_act(&button, &AxAction::Press, None, true).unwrap(), UiaAct::Invoke);
-        assert!(matches!(
+        assert_eq!(
             plan_act(&field, &AxAction::Insert("x".into()), Some(""), true).unwrap(),
-            UiaAct::SetValue(_)
-        ));
+            UiaAct::SetValue {
+                value: "x".into(),
+                focus: false,
+            }
+        );
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
+    }
+
+    #[test]
+    fn value_focuses_only_in_drive_mode() {
+        let field = UiaElement {
+            control_type: control::EDIT,
+            patterns: Patterns {
+                value: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_act(&field, &AxAction::Insert("a".into()), Some(""), false).unwrap(),
+            UiaAct::SetValue {
+                value: "a".into(),
+                focus: true,
+            }
+        );
+        assert_eq!(
+            plan_act(&field, &AxAction::Insert("a".into()), Some(""), true).unwrap(),
+            UiaAct::SetValue {
+                value: "a".into(),
+                focus: false,
+            }
+        );
     }
 }

@@ -476,26 +476,37 @@ const CONTROLS: [&str; 13] = [
 const CONTENT: [&str; 2] = ["text", "image"];
 
 /// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
-/// `MAX_ELEMENTS` (`truncated` when more). Nodes of other processes and their subtrees,
+/// then disabled ones, then text and images, each in reading order, keeping
+/// open-dialog controls ahead of background ones when `MAX_ELEMENTS` truncates;
+/// at most `MAX_ELEMENTS` (`truncated` when more). Nodes of other processes and their subtrees,
 /// everything under a password field, and nodes whose centre is outside the
 /// frame are dropped. A password field itself is listed by role
 /// (`SECURE_ROLE`) and frame only, so the brain's gate can tell that a click
 /// or typing lands in one; its name and value never leave.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
+    type Found<'a> = Vec<(u8, bool, &'a AxNode, Option<String>)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    /// `in_dialog`: true inside any dialog node, even when it has no text, so
+    /// modal controls survive truncation ahead of background page rows.
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&str>,
+        in_dialog: bool,
+        out: &mut Found<'a>,
+    ) {
         if n.owner != Some(binding) {
             return; // the whole subtree
         }
+        let here = in_dialog || n.dialog;
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         if n.secure {
             if inside && n.rect[2] > 1 && n.rect[3] > 1 {
-                out.push((if n.enabled { 0 } else { 1 }, n, None));
+                out.push((if n.enabled { 0 } else { 1 }, !here, n, None));
             }
             return; // nothing under it
         }
@@ -510,26 +521,28 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         let named = [&n.title, &n.label, &n.placeholder, &n.value];
         let speck = n.rect[2] <= 1 && n.rect[3] <= 1 && !named.into_iter().flatten().any(|t| !t.trim().is_empty());
         if let (Some(g), true, false) = (group, inside, speck) {
-            out.push((g, n, dialog.map(str::to_string)));
+            out.push((g, !here, n, dialog.map(str::to_string)));
         }
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
         for c in &n.children {
-            walk(c, binding, frame, inner, out);
+            walk(c, binding, frame, inner, here, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, None, &mut found);
+        walk(r, binding, frame, None, false, &mut found);
     }
-    found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, outside, n, _)| (*g, *outside, n.rect[1], n.rect[0]));
     let controls = found.iter().filter(|f| f.0 < 2).count();
     let room = controls.clamp(MAX_WITH_CONTENT, MAX_ELEMENTS);
     let truncated = found.len() > room;
+    // Restore reading order after picking what survives truncation so non-truncated tables match shared fixtures.
+    found.truncate(room);
+    found.sort_by_key(|(g, _, n, _)| (*g, n.rect[1], n.rect[0]));
     let table = found
         .into_iter()
-        .take(room)
         .enumerate()
-        .map(|(i, (_, n, dialog))| {
+        .map(|(i, (_, _, n, dialog))| {
             if n.secure {
                 // Role and frame only: no name, value or dialog text.
                 AxElement {
@@ -850,6 +863,57 @@ mod tests {
         let mut long = node("window", &"x".repeat(500), APP, [0, 0, 400, 300]);
         long.dialog = true;
         assert_eq!(dialog_text(&long, APP).chars().count(), DIALOG_LIMIT);
+    }
+
+    #[test]
+    fn dialog_controls_survive_truncation_over_a_busy_page() {
+        let mut win = node("window", "Mail", APP, [0, 0, 1280, 720]);
+        win.children = (0..350)
+            .map(|i| node("button", &format!("Row {i}"), APP, [10, i % 500, 100, 18]))
+            .collect();
+        let mut compose = node("group", "Compose", APP, [640, 600, 600, 120]);
+        compose.dialog = true;
+        let mut pw = node("field", "Token", APP, [650, 660, 100, 20]);
+        pw.secure = true;
+        compose.children = vec![
+            node("field", "To", APP, [650, 620, 200, 20]),
+            node("field", "Subject", APP, [650, 640, 200, 20]),
+            pw,
+            node("button", "Send", APP, [650, 680, 60, 20]),
+        ];
+        let mut bare = node("group", "", APP, [640, 690, 200, 25]);
+        bare.title = None;
+        bare.dialog = true;
+        bare.children = vec![node("button", "Close", APP, [660, 695, 50, 20])];
+        win.children.push(compose);
+        win.children.push(bare);
+        let (table, truncated) = element_table(&[win], APP, [1280, 720]);
+        assert!(truncated);
+        assert_eq!(table.len(), MAX_ELEMENTS);
+        let tail: Vec<_> = table[MAX_ELEMENTS - 5..]
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.as_deref()))
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                ("field", Some("To")),
+                ("field", Some("Subject")),
+                (SECURE_ROLE, None),
+                ("button", Some("Send")),
+                ("button", Some("Close")),
+            ]
+        );
+        assert_eq!(
+            table[MAX_ELEMENTS - 3].dialog,
+            None,
+            "password rows carry no dialog text"
+        );
+        assert_eq!(
+            table[MAX_ELEMENTS - 1].dialog,
+            None,
+            "bare dialog prioritizes without text"
+        );
     }
 
     #[test]
