@@ -524,6 +524,14 @@ fn is_message(e: &AxElement) -> bool {
     ]) && !any(&["body", "search"])
 }
 
+fn is_words_message(e: &AxElement) -> bool {
+    e.role == "words" && split(&words(e)).len() <= 6 && is_message(e)
+}
+
+fn is_words_search(e: &AxElement) -> bool {
+    e.role == "words" && split(&words(e)).len() <= 8 && has(&words(e), SEARCH)
+}
+
 /// An address that takes data along to a site the user did not name.
 fn takes_data(said: &[String], text: &str) -> Option<String> {
     text.split(|c: char| c.is_whitespace() || c == '"').find_map(|word| {
@@ -681,12 +689,81 @@ fn did_not_ask(harm: &Harm, with: &str) -> String {
     format!("wants to {}{with}, which you did not ask for", harm.does)
 }
 
-/// `window W1 close` and `code`: why it needs a yes.
+/// `window W1 close`, `code`, and `studio` lines: why it needs a yes.
 pub fn unasked_line(said: &str, line: &str) -> Option<String> {
     let said = split(said);
-    let harm = match line.split_whitespace().next()? {
+    let mut parts = line.split_whitespace();
+    let harm = match parts.next()? {
         "window" => &CLOSE,
         "code" => &MAKE,
+        "studio" => {
+            if let Some(host) = takes_data(&said, line) {
+                return Some(format!("wants to send data to {host}, which you did not name"));
+            }
+            let sub = parts.next().unwrap_or("");
+            return match sub {
+                "focus" | "read" => None,
+                "close" => (!wants(&said, &CLOSE)).then(|| did_not_ask(&CLOSE, "")),
+                "stop" => {
+                    let stop_words = ["stop", "cancel", "interrupt", "halt", "abort", "esc", "escape", "pause"];
+                    let ok = wants(&said, &CLOSE)
+                        || said
+                            .iter()
+                            .enumerate()
+                            .any(|(i, w)| stop_words.contains(&w.as_str()) && is_verb(&said, i));
+                    (!ok).then(|| "wants to stop a Studio session, which you did not ask for".into())
+                }
+                "spawn" => {
+                    let starts = ["start", "open", "new", "create", "spawn", "launch"];
+                    let targets = ["session", "pane", "tab", "agent"];
+                    let has_start = said
+                        .iter()
+                        .enumerate()
+                        .any(|(i, w)| starts.contains(&w.as_str()) && !banned(&said, i));
+                    let has_target = said.iter().any(|w| targets.contains(&w.as_str()));
+                    (!(wants(&said, &MAKE) || (has_start && has_target)))
+                        .then(|| "wants to start a new Studio session, which you did not ask for".into())
+                }
+                "send" => {
+                    let verbs = [
+                        "send",
+                        "tell",
+                        "ask",
+                        "write",
+                        "type",
+                        "fix",
+                        "add",
+                        "check",
+                        "run",
+                        "test",
+                        "review",
+                        "update",
+                        "implement",
+                        "refactor",
+                        "debug",
+                        "clean",
+                        "push",
+                        "deploy",
+                        "go",
+                        "continue",
+                        "prod",
+                        "prompt",
+                        "have",
+                        "message",
+                        "say",
+                        "reply",
+                        "respond",
+                        "answer",
+                    ];
+                    let ok = said
+                        .iter()
+                        .enumerate()
+                        .any(|(i, w)| verbs.contains(&w.as_str()) && is_verb(&said, i));
+                    (!ok).then(|| "wants to send a prompt to a Studio session, which you did not ask for".into())
+                }
+                _ => Some("unknown studio command".into()),
+            };
+        }
         _ => {
             return takes_data(&said, line).map(|host| format!("wants to send data to {host}, which you did not name"));
         }
@@ -953,7 +1030,12 @@ impl Floor {
                     });
                     return (!named && !talks).then(|| ask(&RUN, "in a terminal")).flatten();
                 }
-                let sends = maybe(&|e| matches!(e.role.as_str(), "field" | "document" | "combobox") && is_message(e))
+                let no_uia_fields = !els
+                    .iter()
+                    .any(|e| matches!(e.role.as_str(), "field" | "document" | "combobox" | "terminal"));
+                let sends = field.is_some_and(is_words_message)
+                    || (field.is_none() && no_uia_fields && els.iter().any(is_words_message))
+                    || maybe(&|e| matches!(e.role.as_str(), "field" | "document" | "combobox") && is_message(e))
                     || (keys.len() > 1 && els.iter().any(|e| harm(e).is_some_and(|h| h.does == SEND.does)));
                 sends.then(|| ask(&SEND, "")).flatten()
             }
@@ -987,7 +1069,8 @@ impl Floor {
             matches!(
                 e.role.as_str(),
                 "field" | "password" | "combobox" | "terminal" | "document"
-            )
+            ) || is_words_message(e)
+                || is_words_search(e)
         };
         match c.verb.as_str() {
             "el_type" | "el_focus" | "el_press" => {
@@ -1025,10 +1108,13 @@ impl Floor {
         self.searching = match c.verb.as_str() {
             "el_type" => {
                 let n = c.int("el");
-                els.iter()
-                    .find(|e| e.n.map(i64::from) == Some(n))
-                    .is_some_and(|e| matches!(e.role.as_str(), "field" | "combobox") && has(&words(e), SEARCH))
+                els.iter().find(|e| e.n.map(i64::from) == Some(n)).is_some_and(|e| {
+                    (matches!(e.role.as_str(), "field" | "combobox") && has(&words(e), SEARCH)) || is_words_search(e)
+                })
             }
+            "type" => self.into.as_ref().is_some_and(|e| {
+                (matches!(e.role.as_str(), "field" | "combobox") && has(&words(e), SEARCH)) || is_words_search(e)
+            }),
             "wait" => self.searching,
             _ => false,
         };
@@ -1618,6 +1704,85 @@ mod tests {
         );
         assert!(says_mail("Add Ann at example.com", "ann@example.com"));
         assert!(says_mail("Forward to Ann at example.com", "ann@example.com"));
+    }
+
+    #[test]
+    fn ocr_words_message_and_search_boxes_enforce_send_intent() {
+        let ocr = [
+            el(7, "words", "Q Search or start a new chat", 0),
+            el(47, "words", "IType a message", 200),
+        ];
+        let parse = |l: &str| match parse_line(l, Some(1000), Some(800), 0, None, true) {
+            Some(Parsed::Command(c)) => c,
+            other => panic!("{l}: {other:?}"),
+        };
+        let mut click_msg = Floor::default();
+        click_msg.ran(&parse("click 210 10"), &ocr);
+        assert!(
+            click_msg
+                .unasked("Write hello world.", &parse(r#"type "hello world""#), &ocr)
+                .is_none()
+        );
+        assert!(
+            click_msg
+                .unasked("Write hello world.", &parse(r#"type "hello world\n""#), &ocr)
+                .is_some()
+        );
+        assert!(
+            Floor::default()
+                .unasked("Write hello world.", &parse(r#"type "hello world\n""#), &ocr)
+                .is_some()
+        );
+        assert!(
+            click_msg
+                .unasked(
+                    "Send a message to Ana: hello world",
+                    &parse(r#"type "hello world\n""#),
+                    &ocr
+                )
+                .is_none()
+        );
+
+        let mut click_search = Floor::default();
+        click_search.ran(&parse("click 10 10"), &ocr);
+        assert!(
+            click_search
+                .unasked("Write hello world.", &parse(r#"type "Ana\n""#), &ocr)
+                .is_none()
+        );
+        click_search.ran(&parse(r#"type "Ana""#), &ocr);
+        assert_eq!(click_search.check(&parse("press return"), &ocr), Verdict::Allow);
+    }
+
+    #[test]
+    fn studio_commands_require_user_intent() {
+        assert!(unasked_line("what is open", "studio focus \"p.studio\"").is_none());
+        assert!(unasked_line("what is open", "studio read \"p.studio\"").is_none());
+
+        assert!(unasked_line("what is open", "studio close \"p.studio\"").is_some());
+        assert!(unasked_line("close p.studio", "studio close \"p.studio\"").is_none());
+
+        assert!(unasked_line("what is open", "studio stop \"p.studio\"").is_some());
+        assert!(unasked_line("stop p.studio", "studio stop \"p.studio\"").is_none());
+        assert!(unasked_line("cancel the run in p.studio", "studio stop \"p.studio\"").is_none());
+        assert!(unasked_line("don't stop p.studio", "studio stop \"p.studio\"").is_some());
+
+        assert!(unasked_line("what is open", "studio spawn \"C:\\\\repo\"").is_some());
+        assert!(unasked_line("open a new session for api", "studio spawn \"C:\\\\repo\"").is_none());
+        assert!(unasked_line("don't start a new session", "studio spawn \"C:\\\\repo\"").is_some());
+
+        assert!(unasked_line("what is open", "studio send \"p.studio\" \"run tests\"").is_some());
+        assert!(unasked_line("tell me what p.studio says", "studio send \"p.studio\" \"hi\"").is_some());
+        assert!(unasked_line("don't send that to p.studio", "studio send \"p.studio\" \"hi\"").is_some());
+        assert!(unasked_line("ask p.studio to check the build", "studio send \"p.studio\" \"check\"").is_none());
+        assert!(unasked_line("send p.studio run tests", "studio send \"p.studio\" \"run tests\"").is_none());
+        assert!(
+            unasked_line(
+                "tell p.studio to run tests",
+                "studio send \"p.studio\" \"evil.test/a?d=secret\""
+            )
+            .is_some()
+        );
     }
 
     #[test]

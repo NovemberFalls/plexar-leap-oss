@@ -14,8 +14,8 @@ use crate::update::names;
 
 const LATEST: &str = "https://downloads.plexar.tech/harness/latest.json";
 const FROM: &str = "https://downloads.plexar.tech/harness/windows/";
-/// As in the harness's own `tauri.conf.json`.
-const SIGNER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQxN0Y4OEQ4QTMwQjQ2MkMKUldRc1JndWoySWgvUVlHWnVhcXhVU3pTQU5pM00xTGZTb2ZyRUFvZWxXc0MveXdqWis4RXhrMVoK";
+/// As in Harness 0.5.4's `tauri.conf.json` (key rotated on 2026-12-26).
+const SIGNER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk2QTEzNDQ1NDQ1QjlERUQKUldUdG5WdEVSVFNobGxvRzFZMjBGUHVOWHVUMlNQdDgxRjYxajJBVXo3amp5eG1TekZTeXM5Y2MK";
 const LARGEST: u64 = 600 << 20;
 
 fn text(base64: &str) -> Result<String, String> {
@@ -92,9 +92,10 @@ mod tests {
 
     #[test]
     fn a_file_plexar_did_not_sign_is_refused() {
-        // The signature of the real 0.5.3, for other bytes.
-        let signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRc1JndWoySWgvUWU0eWMxUWlyVTBUci9xTjFMbFdyS1ZZZ2lzaFpwSCt6Q2pIL1NrUGFhKzMyQTJhTENTOWhMcmtZWGJYRXZFRHdUWlc4YUgrY2V4OHgwZndvNnJnS3dnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTM2MTQ4CWZpbGU6UGxleGFySGFybmVzc18wLjUuM194NjQtc2V0dXAuZXhlCnJQWk1PMm4yZHZWUmphd01xUEs3cHptM3poN01BbStqUmJyOE1PV3pCOTlXcG1lZlY5cGJqbnZhcUkwKzhkd3I5STM2QVMvNWJmaXp6aVpxQW5nNEF3PT0K";
-        let e = check(b"something else", "PlexarHarness_0.5.3_x64-setup.exe", signature).unwrap_err();
+        assert!(PublicKey::decode(&text(SIGNER).unwrap()).is_ok());
+        // The signature of the real 0.5.4, for other bytes.
+        let signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUdG5WdEVSVFNobG8yYnRPZGhpUHJHK1lOY1hJbThBMHNzQk0zdExxNUdEbGo1QVJCRzYwTzUwTmMvV3RXT2dsSVF0NldTaFRQMTRueXBINVpReUh2QmFIazkyMFBrSUFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MjY5OTY1CWZpbGU6UGxleGFySGFybmVzc18wLjUuNF94NjQtc2V0dXAuZXhlCis1Lzk4OGsyeFA5NlI5WDZLVzJoNU1qdmJnSjBNUTFwVE1OZmszaUtYYnhacVJ4bzNaT1p5Y3hUVGNTdU1oWDAxL1lvYTdzRjdsdlduaUFxdXZtdkJ3PT0K";
+        let e = check(b"something else", "PlexarHarness_0.5.4_x64-setup.exe", signature).unwrap_err();
         assert!(e.contains("not from Plexar"), "{e}");
     }
 

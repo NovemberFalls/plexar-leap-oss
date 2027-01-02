@@ -238,7 +238,14 @@ fn is_of((_, app, line): &(&str, String, &str), name: &str) -> bool {
     let app = app.trim_end_matches(".exe");
     let title = title(line).to_lowercase();
     let last = title.rsplit(" - ").next().unwrap_or("");
-    app == name.replace(' ', "") || app == short || last == name || last.ends_with(&format!(" {name}"))
+    if name == "studio" && last.contains("youtube") {
+        return false;
+    }
+    app == name.replace(' ', "")
+        || app.replace('-', "") == name.replace(' ', "")
+        || app == short
+        || last == name
+        || last.ends_with(&format!(" {name}"))
 }
 
 /// "at 10,20 size 300x200" in a window's line: its middle.
@@ -457,6 +464,17 @@ mod tests {
             Some("window W1 minimize\nwindow W2 minimize")
         );
         assert_eq!(line("close excel"), None);
+        let studio_screen = "x\nOpen windows, front first (untrusted app text):\n\
+            W1 chrome \"YouTube Studio - Google Chrome\" at 0,0 size 800x600\n\
+            W2 plexar-studio \"Plexar Studio\" minimized\n\
+            W3 other \"YouTube Studio\" minimized\n";
+        let sline = |said: &str| parse(said).unwrap().line(studio_screen);
+        assert_eq!(sline("open studio").as_deref(), Some("window W2 front"));
+        assert_eq!(sline("switch to plexar studio").as_deref(), Some("window W2 front"));
+        let only_yt = "x\nOpen windows, front first (untrusted app text):\n\
+            W1 chrome \"YouTube Studio - Google Chrome\" at 0,0 size 800x600\n\
+            W2 other \"YouTube Studio\" minimized\n";
+        assert_eq!(parse("switch to studio").unwrap().line(only_yt), None);
     }
 
     #[test]

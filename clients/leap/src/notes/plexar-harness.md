@@ -1,4 +1,5 @@
-- New session: the button "New session" in the sidebar. Another session: click its title in the sidebar; "Search sessions" finds one.
-- The message box is the text box at the bottom. Return sends, shift+return makes a new line. While it works, return queues the message.
-- Stop: the button "Stop generating", there while the message box is empty.
-- "Waiting for approval" with "Reject" and "Allow once" is for the person: tell them what it asks. Never change the permission mode.
+- Window titles: the desktop app shows `<session> — Plexar Harness` (or `Plexar Harness`); the terminal CLI shows `Plexar Harness - <folder>`.
+- Sidebar: `New session`, `Search sessions`, and each session row is a tab stop (`Enter` or `Space` opens it).
+- The message box at the bottom is always named `Message`. `Return` sends (or queues while running); `Shift+Return` adds a new line.
+- Stop: the button `Stop generating` (shown while `Message` is empty).
+- Approvals: desktop shows `Waiting for approval` with `Reject` and `Allow once`; the terminal CLI starts on `Reject` and ignores keys for 0.7 s to prevent accidental type-ahead approval. Never approve or change the permission mode unless the user explicitly told you to — tell them what it asks.

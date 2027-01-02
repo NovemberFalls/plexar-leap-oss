@@ -32,4 +32,5 @@ pub mod run;
 pub mod speaker;
 pub mod spelling;
 pub mod steps;
+pub mod studio;
 pub mod voice;

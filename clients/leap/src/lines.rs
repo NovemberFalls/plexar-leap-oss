@@ -68,6 +68,19 @@ fn opens(line: &str) -> bool {
         return false;
     };
     let rest = rest.trim_start();
+    if verb == "studio" {
+        let Some(after_send) = rest.strip_prefix("send ") else {
+            return false;
+        };
+        let Some(after_open) = after_send.trim_start().strip_prefix('"') else {
+            return false;
+        };
+        let Some(end_session) = quotes(after_open).next() else {
+            return false;
+        };
+        let prompt = after_open[end_session + 1..].trim_start();
+        return prompt.strip_prefix('"').is_some_and(|t| !quotes(t).any(|_| true));
+    }
     let field = rest.strip_prefix('#').filter(|_| verb == "type");
     let text = field.map_or(rest, |r| {
         r.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start()
@@ -104,6 +117,9 @@ fn is_command(line: &str) -> bool {
         "chart" => rest.starts_with('{'),
         "captions" => rest.starts_with('"') || rest == "stop",
         "play" => ["react ", "aim ", "repeat "].iter().any(|k| rest.starts_with(k)),
+        "studio" => ["focus ", "send ", "read ", "stop ", "spawn ", "close "]
+            .iter()
+            .any(|k| rest.starts_with(k)),
         "type" => rest.starts_with(['"', '#']),
         "click" | "double" | "move" | "drag" | "scroll" | "stroke" | "grid" | "checks" | "wait" => {
             rest.starts_with(|c: char| c.is_ascii_digit())
@@ -159,5 +175,13 @@ mod tests {
     fn a_forgotten_quote_does_not_swallow_the_next_command() {
         assert_eq!(all("type \"abc\npress return\n"), ["type \"abc", "press return"]);
         assert_eq!(all("type \"abc\ndef"), [r#"type "abc\ndef"#]);
+        assert_eq!(
+            all("studio send \"p.studio\" \"line 1\nline 2\"\n"),
+            [r#"studio send "p.studio" "line 1\nline 2""#]
+        );
+        assert_eq!(
+            all("studio send \"p.studio\" \"line 1\nstudio focus \"other\"\n"),
+            ["studio send \"p.studio\" \"line 1", "studio focus \"other\""]
+        );
     }
 }

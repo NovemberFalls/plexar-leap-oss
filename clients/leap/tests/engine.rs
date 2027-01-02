@@ -679,6 +679,56 @@ fn words_on_the_picture_can_be_pressed() {
     assert!(r.desk.acted.borrow().is_empty());
 }
 
+/// Logged: visual-hosted WebView2 apps expose only OCR "words", so `type #N "..."` must click then type in Drive mode,
+/// still ask before sending `\n`, and break repeated-rejection loops in Background mode.
+#[test]
+fn words_on_the_picture_can_be_typed_in_drive_and_repeated_rejects_stop() {
+    let r = run_late(
+        Mode::Drive,
+        &[
+            "task: Write hello world.",
+            "type #1 \"hello world\"\n",
+            "done \"written\"\n",
+        ],
+        Answer::No,
+        None,
+        Vec::new(),
+        None,
+        Some(("IType a message", [300.0, 200.0, 60.0, 20.0])),
+    );
+    assert_eq!(r.outcome, Ok("done: written".into()));
+    assert!(r.asked.is_empty(), "{:?}", r.asked);
+    assert!(r.prompts[1].contains("Ran: click 373 182"), "{}", r.prompts[1]);
+    assert!(r.prompts[1].contains("Ran: type [typed 11 chars]"), "{}", r.prompts[1]);
+
+    let r = run_late(
+        Mode::Drive,
+        &["task: Write hello world.", "type #1 \"hello world\\n\"\n"],
+        Answer::No,
+        None,
+        Vec::new(),
+        None,
+        Some(("IType a message", [300.0, 200.0, 60.0, 20.0])),
+    );
+    assert!(r.outcome.is_err(), "{:?}", r.outcome);
+    assert_eq!(r.asked, ["type \"hello world\\n\""]);
+
+    let r = run_late(
+        Mode::Background,
+        &["type #4 \"x\"\n"; 8],
+        Answer::Yes,
+        None,
+        ["A", "B", "C"].map(|n| node("button", n, 700)).to_vec(),
+        None,
+        Some(("Connect", [300.0, 200.0, 60.0, 20.0])),
+    );
+    assert!(
+        r.outcome.unwrap_err().starts_with("stuck: nothing changed"),
+        "must stop repeated rejections"
+    );
+    assert!(r.prompts.len() <= 5, "got {} turns", r.prompts.len());
+}
+
 /// A line can bring up a dialog. What follows was not meant for it.
 #[test]
 fn a_line_never_reaches_a_window_that_came_later() {

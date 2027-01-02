@@ -21,7 +21,7 @@ fn line(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < chars.len() {
-        if let Some((verb_end, open)) = type_start(&chars, i) {
+        if let Some((verb_end, open)) = studio_send_start(&chars, i).or_else(|| type_start(&chars, i)) {
             let body_end = chars.len() - usize::from(chars.last() == Some(&'\n'));
             let quoted = QUOTES.iter().any(|q| q.0 == chars[open] || q.1 == chars[open]);
             // Unquoted (`type hunter2`): the value is the rest of the line.
@@ -107,6 +107,58 @@ fn type_start(c: &[char], i: usize) -> Option<(usize, usize)> {
     (lowercase && c[k] != '[' && at_command(c, i)).then_some((verb_end, k))
 }
 
+/// At `i`, `studio send "SESSION" "PROMPT"`: keep the session name visible
+/// and return where the prompt's opening quote is.
+fn studio_send_start(c: &[char], i: usize) -> Option<(usize, usize)> {
+    if i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_') {
+        return None;
+    }
+    let slice = |a: usize, w: &str| {
+        a + w.len() <= c.len() && c[a..a + w.len()].iter().collect::<String>().eq_ignore_ascii_case(w)
+    };
+    if !slice(i, "studio") {
+        return None;
+    }
+    let mut k = i + "studio".len();
+    let ws = |p: &mut usize| {
+        let start = *p;
+        while *p < c.len() && c[*p].is_whitespace() && c[*p] != '\n' {
+            *p += 1;
+        }
+        *p > start
+    };
+    if !ws(&mut k) || !slice(k, "send") {
+        return None;
+    }
+    k += "send".len();
+    if !ws(&mut k) || k >= c.len() {
+        return None;
+    }
+    // Skip the quoted session name (keeping it readable in logs).
+    let q = QUOTES.iter().find(|q| q.0 == c[k] || q.1 == c[k])?;
+    k += 1;
+    let mut escaped = false;
+    while k < c.len() && c[k] != '\n' {
+        if c[k] == q.1 && !escaped {
+            break;
+        }
+        escaped = c[k] == '\\' && !escaped;
+        k += 1;
+    }
+    if k >= c.len() || c[k] != q.1 {
+        return None;
+    }
+    let verb_end = k + 1;
+    k = verb_end;
+    if !ws(&mut k) || k >= c.len() || c[k] == '\n' {
+        return None;
+    }
+    QUOTES
+        .iter()
+        .any(|q| q.0 == c[k] || q.1 == c[k])
+        .then_some((verb_end, k))
+}
+
 /// The start of a line (after spaces and bullets) or right after ": ".
 fn at_command(c: &[char], i: usize) -> bool {
     let mut j = i;
@@ -138,6 +190,28 @@ mod tests {
             "brain error x: type [typed 12 chars]"
         );
         assert_eq!(w("type \"a\"\npress return\n"), "type [typed 1 char]\npress return\n");
+    }
+
+    #[test]
+    fn studio_send_redacts_prompt_text() {
+        assert_eq!(
+            w("studio send \"p.studio\" \"secret token 123\""),
+            "studio send \"p.studio\" [typed 16 chars]"
+        );
+        assert_eq!(
+            w("confirm true: studio send \"implementor\" \"a\""),
+            "confirm true: studio send \"implementor\" [typed 1 char]"
+        );
+        assert_eq!(
+            w("studio send \"api\" \"type \\\"hi\\\" now\""),
+            "studio send \"api\" [typed 15 chars]"
+        );
+        assert_eq!(
+            w("studio send \"api\" \"unterminated"),
+            "studio send \"api\" [typed 12 chars]"
+        );
+        assert_eq!(w("studio focus \"p.studio\""), "studio focus \"p.studio\"");
+        assert_eq!(w("studio read \"p.studio\""), "studio read \"p.studio\"");
     }
 
     #[test]

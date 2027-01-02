@@ -150,14 +150,20 @@ impl Agent {
         std::fs::write(&pictures, PICTURES).map_err(|e| e.to_string())?;
         let [base, key, model] = Api::plexar_login()?;
         cmd.arg(cli.join("plexar-harness.mjs"))
-            .args(["-p", "-m", "full-access", "--no-thinking"])
-            .arg("--patch")
+            .args(["-p", "-m", "full-access", "--no-thinking"]);
+        // Harness 0.5.4+ emits structured JSON lines; keep 0.5.3 working too.
+        if cli.join("json-run.mjs").is_file() {
+            cmd.arg("--json");
+        }
+        cmd.arg("--patch")
             .arg(&pictures)
             .env("DSH_HOME", &home)
             .env("PLEXAR_HARNESS_SETTINGS", home.join("leap.json"))
             .env("PLEXAR_BYO_BASE_URL", base)
             .env("PLEXAR_BYO_MODEL", model)
             .env("PLEXAR_BYO_API_KEY", key)
+            .env("PLEXAR_BYO_IMAGES", "1")
+            .env("PLEXAR_BYO_CONTEXT", "262144")
             .env("NO_COLOR", "1");
         Ok(cmd)
     }
@@ -189,7 +195,45 @@ fn opened(name: &str) -> Result<PathBuf, String> {
 pub fn work(agent: Agent, dir: &Path, job: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
     let cmd = agent.command(dir).map_err(|e| format!("{}: {e}", agent.name()))?;
     let said = wait(cmd, agent.name(), dir, job, stopped)?;
-    Ok(if agent == Agent::Harness { last(&said) } else { said })
+    if agent == Agent::Harness {
+        harness_answer(&said)
+    } else {
+        Ok(said)
+    }
+}
+
+/// Parses Harness 0.5.4 `--json` output's final `result` line, falling back to 0.5.3 `● ` bullets.
+fn harness_answer(said: &str) -> Result<String, String> {
+    if let Some(line) = said.lines().rev().find(|l| !l.trim().is_empty())
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim())
+        && v["type"] == "result"
+    {
+        return match v["state"].as_str() {
+            Some("done") => {
+                let msg = v["message"].as_str().unwrap_or_default().trim();
+                if !msg.is_empty() {
+                    return Ok(msg.to_string());
+                }
+                let files: Vec<&str> = v["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str())
+                    .collect();
+                Ok(if files.is_empty() {
+                    "Done.".into()
+                } else {
+                    format!("Updated {}", files.join(", "))
+                })
+            }
+            _ => Err(v["error"]
+                .as_str()
+                .filter(|e| !e.is_empty())
+                .unwrap_or("Plexar Harness did not finish")
+                .to_string()),
+        };
+    }
+    Ok(last(said))
 }
 
 /// The harness prints its whole work; each step and message begins with a dot.
@@ -277,6 +321,17 @@ mod tests {
         let said = "● pwsh(python x.py)\n  ⎿ ok\n    … +3 lines\n\n● I made x.py.\n\n  It is tested.";
         assert_eq!(last(said), "I made x.py.\n\nIt is tested.");
         assert_eq!(last("● Done"), "Done");
+    }
+
+    #[test]
+    fn harness_json_result_and_legacy_bullets_both_parse() {
+        let ok_json = "{\"type\":\"message\",\"text\":\"hi\"}\n{\"type\":\"result\",\"state\":\"done\",\"message\":\"Built app.py\",\"files\":[\"app.py\"],\"error\":null}";
+        assert_eq!(harness_answer(ok_json).unwrap(), "Built app.py");
+        let files_only = "{\"type\":\"result\",\"state\":\"done\",\"message\":\"\",\"files\":[\"a.py\",\"b.py\"]}";
+        assert_eq!(harness_answer(files_only).unwrap(), "Updated a.py, b.py");
+        let failed = "{\"type\":\"result\",\"state\":\"failed\",\"message\":\"\",\"error\":\"out of tokens\"}";
+        assert_eq!(harness_answer(failed).unwrap_err(), "out of tokens");
+        assert_eq!(harness_answer("● Done"), Ok("Done".into()));
     }
 
     #[test]
